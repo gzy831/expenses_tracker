@@ -240,7 +240,7 @@ class ParseTemplateStore {
   static List<TemplateToken> tokenize(String sample) {
     final out = <TemplateToken>[];
     final re = RegExp(
-        r"[0-9][0-9,]*(?:\.[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*|[^\sA-Za-z0-9_]");
+        r"[0-9][0-9,]*(?:\.[0-9]+)?|[A-Za-z_]+|[^\sA-Za-z0-9_]");
     for (final m in re.allMatches(sample)) {
       out.add(TemplateToken(m.group(0)!, m.start, m.end));
     }
