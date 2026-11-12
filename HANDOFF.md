@@ -164,3 +164,93 @@ android/app/build.gradle.kts               # compileSdk=36
 - 勾选 `my.com.maybank.mae`（原白名单之外）后，银行格式通知成功入库 RM 25.50；
 - 为该 App 建模板（金额 `RM ([0-9.]+)`、商户 `to ([A-Z][A-Z ]*) on`、付款方式 `Maybank`）后，
   商户从 `TEH TARIK CORNER on 29-1...` 变为 `TEH TARIK CORNER`，付款方式由「转账」变「Maybank」。
+
+## 12. 标注式模板 + 两级分类 + 分账（v3.5，2026-11-12）
+
+本节取代第 11 节里的「正则可编辑」描述：模板不再让用户手写正则，而是**点选通知原文**。
+
+**标注式模板（`lib/services/parse_template_store.dart` + `lib/screens/template_edit_screen.dart`）**
+- `ParseTemplate` 字段：`id, label, package, sampleText, amountSpan, currencySpan, merchantSpan,
+  category, subCategory, currency, paymentMethod`，另保留生成结果 `amountPattern, merchantPattern`。
+- 数据模型：`TemplateToken{text,start,end}`、`TextSpanRange{start,end}`（含 `containsToken` /
+  `isAdjacentTo` / `union`）、`GeneratedPatterns`。
+- `tokenize(sample)`：正则 `[0-9][0-9,]*(?:\.[0-9]+)?|[A-Za-z_][A-Za-z0-9_]*|[^\sA-Za-z0-9_]`，
+  把 `RM124.65` 切成 `RM` + `124.65`，`myTNB_App.` 的句点单独成 token。
+- `generate(tpl)`：用「标注片段左邻词作锚 + 类型捕获组」生成正则。金额 →
+  `锚\s*单位?\s*([0-9][0-9,]*\.?[0-9]*)`；商户 → `锚\s*([A-Za-z0-9][A-Za-z0-9 &'_\-./@]{0,40})`；
+  币种符号映射 ISO（`Currencies.fromMarker`）。
+- `TemplateEditScreen` 是**整页表单**不是对话框：示例原文多行输入 → 三个 ChoiceChip 切换标注模式
+  （金额绿 / 币种蓝 / 商户橙）→ 点 token 设置 span（与其它字段重叠自动清除）→ 显示自动生成的正则
+  （可手改，手改后 `_manualAmount/_manualMerchant` 生效，后续标注不再覆盖）→ 固定分类 + 子分类
+  （子分类下方按分类给 ActionChip 建议）+ 固定币种 + 付款方式显示名。
+- 入口有两个：设置页「解析模板」列表（`parse_templates_screen.dart`，FAB 新增）；编辑记录页
+  在备注下方「用这条通知新建解析模板」（仅 `rawText` 非空时出现，会把原始通知文本预填）。
+
+**两级分类**
+- `Expense.category`（大类）+ `Expense.subCategory`（子分类），`categoryLabel` 显示为 `日常·电费`。
+- `ExpenseCategory.all` 已把旧值 `生活` **改名 `日常`**，`safe()` 把历史数据 `生活` 映射为 `日常`；
+  `subOptions` / `subsFor(category)` 给出每个大类的子分类建议（日常→电费/水费/网络/话费/房租/
+  保险/日用品/物业；餐饮→早餐/午餐/晚餐/咖啡/外卖/聚餐；交通→油费/停车/公交地铁/打车/过路费/保养；
+  购物→日用/服饰/数码/家居/美妆；娱乐→电影/订阅/游戏/旅游/运动；医疗→门诊/药房/体检/住院；
+  教育→学费/书籍/课程/文具；转账→转给他人/还款/代付；其他→其他）。
+- `MerchantClassifier.classifyFull(merchant, [hint])` 返回 `MerchantCategory{category, subCategory,
+  label}`；本地知识库 `_knowledge` 的值是 `[大类, 子分类]` 列表；用户自定义映射存
+  `"分类|子分类"`，`_parseOverride` 兼容旧的无 `|` 值；`classify()` 保留只返回大类的兼容 API。
+
+**Split bill 分账**
+- 模型 `SplitGroup{amount, people}`，`Expense.splits`（按 RM 存，JSON）。
+- `Expense.personShares()`：有 splits 时每组按组内人数均分累加；无 splits 时按
+  `payer + participants` 均分整单。派生 getter：`hasSplits / splitGroupsTotal / payerName /
+  myShare / othersShare`。
+- 编辑页 `add_expense_screen.dart`：`_splits` 列表 + 每组「金额(RM)」输入、实时「N 人 · 人均
+  RM x.xx」、人员池（付款人 + 参与人）FilterChip 多选；保存前校验各组合计与账单金额差 >0.01 则
+  拦截；下方实时显示「分账组合计 RM xx.xx（需与账单金额一致）」。
+- 列表页：副标题显示 `分账 2 组 · RM40.00 我/A各20.00 · RM20.00 B/C各10.00`；顶部卡片在总额下
+  加一行「其中我承担 RM x · 他人 RM y」。
+- 统计页：新增「本月按人分摊」卡片（`personColor(name)` 配色 + LinearProgressIndicator）与
+  「分类明细（大类·子分类）」；「我」取 `SettingsStore.getDefaultPayer()`，未设置则为 `我`。
+
+**自动抓取的付款人**
+- `notification_listener.dart` 抓取时读 `SettingsStore.getDefaultPayer()` 作为 `payer`
+ （设置页「记账偏好」里的默认付款人），空则留空（展示时回退「我」）。
+
+**DB v3**
+- `database_helper.dart` `_version = 3`；新增列 `sub_category TEXT DEFAULT ''`、
+  `splits TEXT DEFAULT '[]'`；`onUpgrade` 的 `oldVersion < 3` 分支 ALTER 两列并
+  `UPDATE expenses SET category='日常' WHERE category='生活'`。
+
+**CSV 导出**
+- 表头 `date,merchant,category,sub_category,amount,currency,payment_method,location,payer,
+  participants,split_groups,my_share,note`；`split_groups` 格式 `金额:人+人|金额:人+人`。
+
+**本轮验证结果（2026-11-12）**
+- `flutter analyze` → `No issues found!`
+- `flutter build apk --release` → 54.7MB，装入 emulator-5554，DB v3 迁移后 10 月旧数据
+  （6 笔 RM 52.80）完好，7-Eleven 仍显示「购物」。
+- 手动录入实测：商户 `myTNB` 点「智能归类」→ 分类 `日常` + 子分类 `电费`，并渲染出日常的
+  子分类建议 chips（电费/水费/网络/话费/房租/保险/日用品/物业）。
+- 分账实测：创建两个分账组，组 1 填 40 并勾选「我 + A」→ 显示 `2 人 · 人均 RM 20.00`；
+  合计提示 `分账组合计 RM 60.00（需与账单金额一致）`。
+- **未验证**：保存后在列表页的分账摘要与统计页「本月按人分摊」的实际渲染；标注式模板的
+  token 点选 → 正则生成完整流程（模板编辑页 UI 已渲染，未走完标注操作）。
+
+## 13. 云端 / 其他 agent 接手（GitHub）
+
+- 仓库：`https://github.com/zhengyugan/expenses_tracker`（分支 `main`）。
+- 只提交源码：`build/`（900MB+）、`.dart_tool/`、`.idea/`、`android/build/`、
+  `android/local.properties` 均已在 `.gitignore` 排除，仓库总量约 0.35MB。
+- 新环境拉起步骤：
+  ```bash
+  git clone https://github.com/zhengyugan/expenses_tracker.git
+  cd expenses_tracker
+  flutter pub get
+  flutter analyze          # 期望 No issues found
+  flutter build apk --release
+  ```
+- 构建前提（Linux/macOS 云端同样适用）：JDK 17（`JAVA_HOME` 指向 Android Studio 自带 jbr 或
+  openjdk-17）、Android SDK（`ANDROID_HOME` + platform 36 + build-tools）、`compileSdk = 36`
+  已在 `android/app/build.gradle.kts` 写死，不要改回 `flutter.compileSdkVersion`。
+- 云端没有模拟器时，可用 `flutter test` / `flutter analyze` 保证质量，APK 产物通过 CI 或本地构建；
+  端到端通知抓取验证必须在带 `NotificationListenerService` 授权的真机/模拟器上做。
+- 改动通知解析逻辑前先读 `PaymentListenerService.kt` 与 `notification_listener.dart` 两层过滤，
+  只改 Dart 侧会导致通知在原生层就被丢掉。
