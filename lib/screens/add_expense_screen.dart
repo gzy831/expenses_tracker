@@ -45,6 +45,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late List<SplitGroup> _splits;
   late List<TextEditingController> _splitCtrls;
 
+  /// Payer name configured in Settings. It is also the identity used for "我"
+  /// inside split groups, so per-person statistics line up with the list screen.
+  String _defaultPayer = '';
+
   bool get _isEdit => widget.expense != null;
   bool get _isForeign => _currency != 'RM';
 
@@ -79,7 +83,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         e?.dateTime.month ?? DateTime.now().month,
         e?.dateTime.day ?? DateTime.now().day);
     _time = TimeOfDay.fromDateTime(e?.dateTime ?? DateTime.now());
-    if (!_isEdit) _loadDefaults();
+    _loadDefaults();
   }
 
   Future<void> _loadDefaults() async {
@@ -87,10 +91,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final currency = await SettingsStore.getDefaultCurrency();
     if (!mounted) return;
     setState(() {
-      if (_payerCtrl.text.trim().isEmpty && payer.isNotEmpty) {
-        _payerCtrl.text = payer;
+      _defaultPayer = payer.trim();
+      if (_payerCtrl.text.trim().isEmpty && _defaultPayer.isNotEmpty) {
+        _payerCtrl.text = _defaultPayer;
       }
-      if (Currencies.options.containsKey(currency)) _currency = currency;
+      if (_currency == 'RM' && Currencies.options.containsKey(currency)) {
+        _currency = currency;
+      }
     });
   }
 
@@ -112,8 +119,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   String get _currencySymbol => Currencies.options[_currency] ?? _currency;
 
-  String get _payerName =>
-      _payerCtrl.text.trim().isEmpty ? '我' : _payerCtrl.text.trim();
+  /// Payer actually stored on the record: what the user typed, or the default
+  /// payer from Settings when the field was left blank.
+  String get _effectivePayer {
+    final typed = _payerCtrl.text.trim();
+    return typed.isEmpty ? _defaultPayer : typed;
+  }
+
+  /// Identity of "我" in split groups — must match [_effectivePayer] so the
+  /// per-person statistics agree with the list screen.
+  String get _payerName => _effectivePayer.isEmpty ? '我' : _effectivePayer;
 
   /// People available for split groups: the payer plus every participant.
   List<String> get _peoplePool {
@@ -333,7 +348,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         location: _locationText,
         locationLat: _locationLat,
         locationLng: _locationLng,
-        payer: _payerCtrl.text.trim(),
+        payer: _effectivePayer,
         participants: List.of(_participants),
         splits: _splits.map((g) => g.copy()).toList(),
         currency: _currency,

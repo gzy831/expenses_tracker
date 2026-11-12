@@ -20,6 +20,7 @@ class _StatsScreenState extends State<StatsScreen> {
   List<MonthlyTotal> _monthly = [];
   Map<int, double> _daily = {};
   double _monthTotal = 0;
+  double _myTotal = 0;
   String _myName = '我';
   bool _loading = true;
 
@@ -53,8 +54,12 @@ class _StatsScreenState extends State<StatsScreen> {
     // Sub-category totals and per-person shares from this month's records.
     final subs = <String, double>{};
     final persons = <String, double>{};
+    var myTotal = 0.0;
     for (final e in monthExpenses) {
       subs[e.categoryLabel] = (subs[e.categoryLabel] ?? 0) + e.amount;
+      // Same definition as the list screen's "其中我承担", so the two screens
+      // can never disagree: sum of this record's own payer share.
+      myTotal += e.myShare;
       for (final entry in e.personShares().entries) {
         persons[entry.key] = (persons[entry.key] ?? 0) + entry.value;
       }
@@ -68,6 +73,7 @@ class _StatsScreenState extends State<StatsScreen> {
       _monthly = monthly;
       _daily = daily;
       _monthTotal = total;
+      _myTotal = myTotal;
       _myName = myName;
       _loading = false;
     });
@@ -76,7 +82,7 @@ class _StatsScreenState extends State<StatsScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final myShare = _personTotals[_defaultPayerName] ?? 0;
+    final myShare = _myTotal;
     return Scaffold(
       appBar: AppBar(title: const Text('统计')),
       body: _loading
@@ -170,9 +176,9 @@ class _StatsScreenState extends State<StatsScreen> {
     );
   }
 
-  /// The current user's own name in statistics: the default payer configured
-  /// in Settings, or "我" when unset.
-  String get _defaultPayerName => _myName;
+  /// Show the configured default payer as "我" so the bar reads naturally.
+  String _personLabel(String key) =>
+      (_myName.isNotEmpty && key == _myName) ? '我' : key;
 
   Widget _buildPersons() {
     final entries = _personTotals.entries.toList()
@@ -189,7 +195,9 @@ class _StatsScreenState extends State<StatsScreen> {
                   radius: 12,
                   backgroundColor: personColor(e.key).withValues(alpha: 0.2),
                   child: Text(
-                    e.key.isEmpty ? '?' : e.key.characters.first,
+                    _personLabel(e.key).isEmpty
+                        ? '?'
+                        : _personLabel(e.key).characters.first,
                     style: TextStyle(
                         fontSize: 11, color: personColor(e.key)),
                   ),
@@ -197,7 +205,7 @@ class _StatsScreenState extends State<StatsScreen> {
                 const SizedBox(width: 8),
                 SizedBox(
                   width: 64,
-                  child: Text(e.key,
+                  child: Text(_personLabel(e.key),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 13)),
