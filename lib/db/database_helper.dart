@@ -1,0 +1,107 @@
+import 'package:sqflite/sqflite.dart';
+
+/// Thin SQLite wrapper. Holds the schema and raw queries; business logic
+/// lives in [ExpenseRepository].
+class DatabaseHelper {
+  DatabaseHelper._();
+  static final DatabaseHelper instance = DatabaseHelper._();
+
+  static const int _version = 3;
+
+  Database? _db;
+
+  Future<Database> get database async {
+    if (_db != null) return _db!;
+    _db = await _init();
+    return _db!;
+  }
+
+  Future<Database> _init() async {
+    final dir = await getDatabasesPath();
+    final path = '$dir/expense_tracker.db';
+    return openDatabase(
+      path,
+      version: _version,
+      onCreate: (db, version) async {
+        await db.execute('''
+          CREATE TABLE expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            amount REAL NOT NULL,
+            merchant TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '其他',
+            sub_category TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            source_pkg TEXT,
+            raw_text TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER,
+            payment_method TEXT NOT NULL DEFAULT '其他',
+            location TEXT NOT NULL DEFAULT '',
+            location_lat REAL,
+            location_lng REAL,
+            payer TEXT NOT NULL DEFAULT '',
+            participants TEXT NOT NULL DEFAULT '[]',
+            splits TEXT NOT NULL DEFAULT '[]',
+            currency TEXT NOT NULL DEFAULT 'RM',
+            currency_amount REAL,
+            fx_rate REAL
+          )
+        ''');
+        await db.execute(
+            'CREATE INDEX idx_expenses_created ON expenses(created_at)');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          const cols = [
+            'payment_method TEXT NOT NULL DEFAULT \'其他\'',
+            'location TEXT NOT NULL DEFAULT \'\'',
+            'location_lat REAL',
+            'location_lng REAL',
+            'payer TEXT NOT NULL DEFAULT \'\'',
+            'participants TEXT NOT NULL DEFAULT \'[]\'',
+            'currency TEXT NOT NULL DEFAULT \'RM\'',
+            'currency_amount REAL',
+            'fx_rate REAL',
+          ];
+          for (final c in cols) {
+            await db.execute('ALTER TABLE expenses ADD COLUMN $c');
+          }
+        }
+        if (oldVersion < 3) {
+          const cols = [
+            'sub_category TEXT NOT NULL DEFAULT \'\'',
+            'splits TEXT NOT NULL DEFAULT \'[]\'',
+          ];
+          for (final c in cols) {
+            await db.execute('ALTER TABLE expenses ADD COLUMN $c');
+          }
+          // 生活 was renamed to 日常 in v3; keep existing rows valid.
+          await db.rawUpdate(
+              "UPDATE expenses SET category = '日常' WHERE category = '生活'");
+        }
+      },
+    );
+  }
+
+  Future<List<Map<String, Object?>>> query(String sql,
+      [List<Object?>? args]) async {
+    final db = await database;
+    return db.rawQuery(sql, args);
+  }
+
+  Future<int> insert(Map<String, Object?> map) async {
+    final db = await database;
+    return db.insert('expenses', map);
+  }
+
+  Future<int> update(Map<String, Object?> map) async {
+    final db = await database;
+    return db.update('expenses', map,
+        where: 'id = ?', whereArgs: [map['id']]);
+  }
+
+  Future<int> delete(int id) async {
+    final db = await database;
+    return db.delete('expenses', where: 'id = ?', whereArgs: [id]);
+  }
+}

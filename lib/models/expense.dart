@@ -1,0 +1,340 @@
+import 'dart:convert';
+
+/// One split group inside a bill.
+///
+/// A bill can be divided into several groups, each with its own amount and its
+/// own set of people. Example: a RM 60 dinner split as
+///   40  -> me + person1 (20 each)
+///   20  -> person2 + person3 (10 each)
+/// The groups are summed by the caller to check they add up to the bill total.
+class SplitGroup {
+  double amount;
+  List<String> people;
+
+  SplitGroup({required this.amount, required this.people});
+
+  factory SplitGroup.fromJson(Map<String, dynamic> j) => SplitGroup(
+        amount: (j['amount'] as num?)?.toDouble() ?? 0,
+        people: (j['people'] as List?)?.map((e) => e.toString()).toList() ??
+            const [],
+      );
+
+  Map<String, dynamic> toJson() => {'amount': amount, 'people': people};
+
+  int get count => people.isEmpty ? 1 : people.length;
+
+  double get perPerson => people.isEmpty ? amount : amount / people.length;
+
+  SplitGroup copy() => SplitGroup(amount: amount, people: List.of(people));
+}
+
+/// Data model for a single expense record.
+///
+/// [amount] always stores the value converted to the base currency (RM) so the
+/// statistics / monthly totals can sum across currencies. When the payment was
+/// made in a foreign currency, [currencyAmount] keeps the original amount and
+/// [fxRate] the manual rate used to convert it into RM.
+class Expense {
+  int? id;
+  double amount; // always in RM (or base currency) for aggregation
+  String merchant;
+  String category; // top-level category, e.g. 日常
+  String subCategory; // optional sub-category, e.g. 电费
+  String note;
+  String? sourcePkg;
+  String? rawText;
+  int createdAt;
+  int? updatedAt;
+
+  // ---- Extended fields ------------------------------------------------
+  String paymentMethod; // Touch n Go / Boost / 现金 / 银行卡 ...
+  String location; // human readable address / place
+  double? locationLat;
+  double? locationLng;
+  String payer; // who paid
+  List<String> participants; // people splitting the bill (excl. payer)
+  List<SplitGroup> splits; // optional explicit split groups
+  String currency; // 'RM', 'USD', 'CNY' ...
+  double? currencyAmount; // original amount in [currency] (null => == amount)
+  double? fxRate; // rate used to convert [currencyAmount] to RM
+
+  Expense({
+    this.id,
+    required this.amount,
+    required this.merchant,
+    required this.category,
+    this.subCategory = '',
+    required this.note,
+    this.sourcePkg,
+    this.rawText,
+    required this.createdAt,
+    this.updatedAt,
+    this.paymentMethod = '其他',
+    this.location = '',
+    this.locationLat,
+    this.locationLng,
+    this.payer = '',
+    this.participants = const [],
+    this.splits = const [],
+    this.currency = 'RM',
+    this.currencyAmount,
+    this.fxRate,
+  });
+
+  factory Expense.fromMap(Map<String, Object?> m) {
+    final cur = (m['currency'] as String?) ?? 'RM';
+    final curAmount = m['currency_amount'] as num?;
+    final fx = m['fx_rate'] as num?;
+    return Expense(
+      id: m['id'] as int?,
+      amount: (m['amount'] as num).toDouble(),
+      merchant: (m['merchant'] as String?) ?? '',
+      category: ExpenseCategory.safe((m['category'] as String?) ?? '其他'),
+      subCategory: (m['sub_category'] as String?) ?? '',
+      note: (m['note'] as String?) ?? '',
+      sourcePkg: m['source_pkg'] as String?,
+      rawText: m['raw_text'] as String?,
+      createdAt: m['created_at'] as int,
+      updatedAt: m['updated_at'] as int?,
+      paymentMethod: (m['payment_method'] as String?) ?? '其他',
+      location: (m['location'] as String?) ?? '',
+      locationLat: (m['location_lat'] as num?)?.toDouble(),
+      locationLng: (m['location_lng'] as num?)?.toDouble(),
+      payer: (m['payer'] as String?) ?? '',
+      participants: _decodeList(m['participants'] as String?),
+      splits: _decodeSplits(m['splits'] as String?),
+      currency: cur,
+      currencyAmount: curAmount?.toDouble(),
+      fxRate: fx?.toDouble(),
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'amount': amount,
+        'merchant': merchant,
+        'category': category,
+        'sub_category': subCategory,
+        'note': note,
+        'source_pkg': sourcePkg,
+        'raw_text': rawText,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+        'payment_method': paymentMethod,
+        'location': location,
+        'location_lat': locationLat,
+        'location_lng': locationLng,
+        'payer': payer,
+        'participants': jsonEncode(participants),
+        'splits': jsonEncode(splits.map((e) => e.toJson()).toList()),
+        'currency': currency,
+        'currency_amount': currencyAmount,
+        'fx_rate': fxRate,
+      };
+
+  static List<String> _decodeList(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) {
+        return v.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  static List<SplitGroup> _decodeSplits(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) {
+        return v
+            .whereType<Map>()
+            .map((e) => SplitGroup.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  DateTime get dateTime => DateTime.fromMillisecondsSinceEpoch(createdAt);
+
+  /// True when the payment was made in a currency other than the base RM.
+  bool get isForeignCurrency => currency != 'RM';
+
+  /// Original amount in the recorded currency (falls back to [amount]).
+  double get amountInCurrency => currencyAmount ?? amount;
+
+  /// Total number of people splitting the bill (payer + participants).
+  int get splitCount => 1 + participants.length;
+
+  /// Amount each person owes for the simple AA case.
+  double get splitPerPerson => splitCount <= 0 ? amount : amount / splitCount;
+
+  /// True when the bill was divided into explicit split groups.
+  bool get hasSplits => splits.isNotEmpty;
+
+  /// Sum of every split group (should equal [amount]).
+  double get splitGroupsTotal =>
+      splits.fold<double>(0, (sum, g) => sum + g.amount);
+
+  /// Display name of the person who paid; defaults to 我.
+  String get payerName => payer.trim().isEmpty ? '我' : payer.trim();
+
+  /// Per-person share of this bill in RM.
+  ///
+  /// * With explicit [splits]: each group is divided evenly among its people.
+  /// * Without: the whole bill is split evenly between payer + participants.
+  Map<String, double> personShares() {
+    final out = <String, double>{};
+    if (splits.isNotEmpty) {
+      for (final g in splits) {
+        if (g.people.isEmpty) {
+          out[payerName] = (out[payerName] ?? 0) + g.amount;
+        } else {
+          for (final p in g.people) {
+            out[p] = (out[p] ?? 0) + g.perPerson;
+          }
+        }
+      }
+      return out;
+    }
+    final people = <String>[payerName];
+    for (final p in participants) {
+      if (!people.contains(p)) people.add(p);
+    }
+    final each = people.isEmpty ? amount : amount / people.length;
+    for (final p in people) {
+      out[p] = each;
+    }
+    return out;
+  }
+
+  /// What the payer actually has to bear.
+  double get myShare => personShares()[payerName] ?? 0;
+
+  /// What other people owe the payer.
+  double get othersShare => amount - myShare;
+
+  /// Combined category label, e.g. 日常·电费.
+  String get categoryLabel =>
+      subCategory.trim().isEmpty ? category : '$category·$subCategory';
+}
+
+/// Fixed set of top-level expense categories used across the app.
+class ExpenseCategory {
+  ExpenseCategory._();
+
+  static const List<String> all = [
+    '餐饮',
+    '交通',
+    '购物',
+    '娱乐',
+    '日常',
+    '医疗',
+    '教育',
+    '转账',
+    '其他',
+  ];
+
+  /// Two-level categories: top level -> suggested sub-categories.
+  /// Users may still type a free-form sub-category.
+  static const Map<String, List<String>> subOptions = {
+    '日常': ['电费', '水费', '网络', '话费', '房租', '保险', '日用品', '物业'],
+    '餐饮': ['早餐', '午餐', '晚餐', '咖啡', '外卖', '聚餐'],
+    '交通': ['油费', '停车', '公交地铁', '打车', '过路费', '保养'],
+    '购物': ['日用', '服饰', '数码', '家居', '美妆'],
+    '娱乐': ['电影', '订阅', '游戏', '旅游', '运动'],
+    '医疗': ['门诊', '药房', '体检', '住院'],
+    '教育': ['学费', '书籍', '课程', '文具'],
+    '转账': ['转给他人', '还款', '代付'],
+    '其他': ['其他'],
+  };
+
+  static bool contains(String c) => all.contains(c);
+
+  /// Maps legacy values (生活 was renamed to 日常) onto the current set.
+  static String safe(String c) {
+    if (contains(c)) return c;
+    if (c == '生活') return '日常';
+    return '其他';
+  }
+
+  static List<String> subsFor(String category) =>
+      subOptions[category] ?? const [];
+}
+
+/// Predefined payment method choices shown in the add/edit form.
+class PaymentMethods {
+  PaymentMethods._();
+
+  static const List<String> all = [
+    'Touch n Go',
+    'Boost',
+    'GrabPay',
+    'Google Pay',
+    'Apple Pay',
+    '银行卡',
+    '信用卡',
+    '现金',
+    '转账',
+    '其他',
+  ];
+
+  static String safe(String v) => all.contains(v) ? v : '其他';
+}
+
+/// Currencies offered in the form (ISO code -> native symbol).
+class Currencies {
+  Currencies._();
+
+  static const Map<String, String> options = {
+    'RM': 'RM', // Malaysian Ringgit
+    'USD': '\$', // US Dollar
+    'CNY': '¥', // Chinese Yuan
+    'SGD': 'S\$', // Singapore Dollar
+    'EUR': '€', // Euro
+    'GBP': '£', // British Pound
+    'THB': '฿', // Thai Baht
+    'JPY': '¥', // Japanese Yen
+    'AUD': 'A\$', // Australian Dollar
+    'INR': '₹', // Indian Rupee
+  };
+
+  static bool isBase(String c) => c == 'RM';
+
+  /// Best-effort mapping from a currency marker found in a notification.
+  static String? fromMarker(String marker) {
+    final m = marker.trim().toUpperCase();
+    switch (m) {
+      case 'RM':
+      case 'MYR':
+        return 'RM';
+      case 'S\$':
+      case 'SGD':
+        return 'SGD';
+      case 'US\$':
+      case 'USD':
+      case '\$':
+        return 'USD';
+      case 'CNY':
+      case 'RMB':
+        return 'CNY';
+      case 'EUR':
+      case '€':
+        return 'EUR';
+      case 'GBP':
+      case '£':
+        return 'GBP';
+      case 'THB':
+        return 'THB';
+      case 'JPY':
+        return 'JPY';
+      case 'AUD':
+        return 'AUD';
+      case 'INR':
+        return 'INR';
+    }
+    return null;
+  }
+}

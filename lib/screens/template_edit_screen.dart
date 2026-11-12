@@ -1,0 +1,483 @@
+import 'package:flutter/material.dart';
+
+import '../models/expense.dart';
+import '../services/parse_template_store.dart';
+
+/// Which field the next tap assigns.
+enum AnnotateMode { amount, currency, merchant }
+
+/// Annotation-based template editor.
+///
+/// The user pastes one real notification, then taps the words that are the
+/// amount / currency / merchant. Regexes are generated automatically and stay
+/// editable for advanced users.
+class TemplateEditScreen extends StatefulWidget {
+  final ParseTemplate? existing;
+  final List<Map<String, String>> apps;
+
+  /// Optional sample text to prefill (e.g. when started from a record).
+  final String? initialSample;
+
+  /// Optional package to preselect (e.g. the app that posted the record's
+  /// notification).
+  final String? initialPackage;
+
+  const TemplateEditScreen({
+    super.key,
+    this.existing,
+    required this.apps,
+    this.initialSample,
+    this.initialPackage,
+  });
+
+  @override
+  State<TemplateEditScreen> createState() => _TemplateEditScreenState();
+}
+
+class _TemplateEditScreenState extends State<TemplateEditScreen> {
+  late final TextEditingController _labelCtrl;
+  late final TextEditingController _sampleCtrl;
+  late final TextEditingController _amountCtrl;
+  late final TextEditingController _merchantCtrl;
+  late final TextEditingController _methodCtrl;
+  late final TextEditingController _subCtrl;
+
+  String _pkg = '';
+  String _category = '';
+  String _currencyIso = 'RM';
+  AnnotateMode _mode = AnnotateMode.amount;
+
+  TextSpanRange? _amountSpan;
+  TextSpanRange? _currencySpan;
+  TextSpanRange? _merchantSpan;
+
+  bool _manualAmount = false;
+  bool _manualMerchant = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _labelCtrl = TextEditingController(text: e?.label ?? '');
+    _sampleCtrl = TextEditingController(
+        text: e?.sampleText ?? widget.initialSample ?? '');
+    _amountCtrl = TextEditingController(text: e?.amountPattern ?? '');
+    _merchantCtrl = TextEditingController(text: e?.merchantPattern ?? '');
+    _methodCtrl = TextEditingController(text: e?.paymentMethod ?? '');
+    _subCtrl = TextEditingController(text: e?.subCategory ?? '');
+    _pkg = e?.package ?? widget.initialPackage ?? '';
+    if (widget.existing == null && widget.initialPackage != null) {
+      _pkg = widget.initialPackage!;
+    }
+    _category = ExpenseCategory.safe(e?.category ?? '其他');
+    if (e != null && (e.category.trim().isEmpty)) _category = '';
+    _currencyIso = e?.currency.isNotEmpty == true ? e!.currency : 'RM';
+    _amountSpan = e?.amountSpan;
+    _currencySpan = e?.currencySpan;
+    _merchantSpan = e?.merchantSpan;
+    _manualAmount = (e?.amountPattern.trim().isNotEmpty ?? false) &&
+        (e?.amountSpan == null);
+    _manualMerchant = (e?.merchantPattern.trim().isNotEmpty ?? false) &&
+        (e?.merchantSpan == null);
+  }
+
+  @override
+  void dispose() {
+    _labelCtrl.dispose();
+    _sampleCtrl.dispose();
+    _amountCtrl.dispose();
+    _merchantCtrl.dispose();
+    _methodCtrl.dispose();
+    _subCtrl.dispose();
+    super.dispose();
+  }
+
+  // ---- Annotation plumbing ------------------------------------------------
+
+  TextSpanRange? _spanFor(AnnotateMode m) {
+    switch (m) {
+      case AnnotateMode.amount:
+        return _amountSpan;
+      case AnnotateMode.currency:
+        return _currencySpan;
+      case AnnotateMode.merchant:
+        return _merchantSpan;
+    }
+  }
+
+  void _setSpan(AnnotateMode m, TextSpanRange? r) {
+    setState(() {
+      switch (m) {
+        case AnnotateMode.amount:
+          _amountSpan = r;
+        case AnnotateMode.currency:
+          _currencySpan = r;
+        case AnnotateMode.merchant:
+          _merchantSpan = r;
+      }
+      // Remove overlaps from the other fields.
+      if (r != null) {
+        if (m != AnnotateMode.amount &&
+            _amountSpan != null &&
+            _overlaps(_amountSpan!, r)) {
+          _amountSpan = null;
+        }
+        if (m != AnnotateMode.currency &&
+            _currencySpan != null &&
+            _overlaps(_currencySpan!, r)) {
+          _currencySpan = null;
+        }
+        if (m != AnnotateMode.merchant &&
+            _merchantSpan != null &&
+            _overlaps(_merchantSpan!, r)) {
+          _merchantSpan = null;
+        }
+      }
+    });
+    _regenerate();
+  }
+
+  bool _overlaps(TextSpanRange a, TextSpanRange b) =>
+      a.start < b.end && b.start < a.end;
+
+  void _tapToken(TemplateToken t) {
+    final cur = _spanFor(_mode);
+    final sample = _sampleCtrl.text;
+    if (cur != null && cur.containsToken(t)) {
+      _setSpan(_mode, null);
+    } else if (cur != null && cur.isAdjacentTo(t, sample)) {
+      _setSpan(_mode, cur.union(t));
+    } else {
+      _setSpan(_mode, TextSpanRange(t.start, t.end));
+    }
+  }
+
+  void _regenerate() {
+    final tpl = _buildTemplate(id: 'tmp');
+    final g = ParseTemplateStore.generate(tpl);
+    setState(() {
+      if (!_manualAmount) _amountCtrl.text = g.amountPattern;
+      if (!_manualMerchant) _merchantCtrl.text = g.merchantPattern;
+      if (g.currency.isNotEmpty) _currencyIso = g.currency;
+    });
+  }
+
+  ParseTemplate _buildTemplate({required String id}) => ParseTemplate(
+        id: id,
+        label: _labelCtrl.text.trim(),
+        package: _pkg,
+        sampleText: _sampleCtrl.text,
+        amountSpan: _amountSpan,
+        currencySpan: _currencySpan,
+        merchantSpan: _merchantSpan,
+        amountPattern: _amountCtrl.text.trim(),
+        merchantPattern: _merchantCtrl.text.trim(),
+        paymentMethod: _methodCtrl.text.trim(),
+        category: _category,
+        subCategory: _subCtrl.text.trim(),
+        currency: _currencyIso,
+      );
+
+  void _save() {
+    final label = _labelCtrl.text.trim();
+    if (label.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请填写模板名称')));
+      return;
+    }
+    if (_amountCtrl.text.trim().isEmpty &&
+        _merchantCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('请先在示例文本上标注「金额」或「商户」')));
+      return;
+    }
+    Navigator.of(context).pop(_buildTemplate(
+        id: widget.existing?.id ??
+            DateTime.now().microsecondsSinceEpoch.toString()));
+  }
+
+  // ---- UI -----------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final sample = _sampleCtrl.text;
+    final tokens = ParseTemplateStore.tokenize(sample);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.existing == null ? '新增解析模板' : '编辑解析模板'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            '粘贴一条真实的付款通知原文，然后在下面点选哪些字是「金额」「币种」「商户」，'
+            'App 会自动生成正则模板。',
+            style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _labelCtrl,
+            decoration: const InputDecoration(
+              labelText: '模板名称',
+              hintText: '如 myTNB 电费通知',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _pkg,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: '适用 App',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: [
+              const DropdownMenuItem(
+                  value: '', child: Text('通用（任意已抓取的 App）')),
+              // Keep the value selectable even when the app is not in the
+              // captured list (e.g. the template came from an old record).
+              if (_pkg.isNotEmpty &&
+                  !widget.apps.any((a) => a['package'] == _pkg))
+                DropdownMenuItem(
+                  value: _pkg,
+                  child: Text(_pkg,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13)),
+                ),
+              for (final a in widget.apps)
+                DropdownMenuItem(
+                  value: a['package'],
+                  child: Text(
+                    '${a['label']}（${a['package']}）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                ),
+            ],
+            onChanged: (v) => setState(() => _pkg = v ?? ''),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _sampleCtrl,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: '示例通知原文',
+              hintText: 'You have paid RM124.65 for myTNB_App.',
+              border: OutlineInputBorder(),
+              alignLabelWithHint: true,
+            ),
+            onChanged: (_) {
+              // Sample changed -> previous offsets are meaningless.
+              setState(() {
+                _amountSpan = null;
+                _currencySpan = null;
+                _merchantSpan = null;
+              });
+              _regenerate();
+            },
+          ),
+          const SizedBox(height: 16),
+          _modeSelector(),
+          const SizedBox(height: 8),
+          _tokenCanvas(tokens, sample),
+          const SizedBox(height: 8),
+          Text(
+            '当前标注：金额 ${_sliceText(_amountSpan)} · 币种 ${_sliceText(_currencySpan)} · 商户 ${_sliceText(_merchantSpan)}',
+            style: const TextStyle(fontSize: 12, color: Colors.black54),
+          ),
+          const SizedBox(height: 20),
+          const Text('自动生成的规则（可手动微调）',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _amountCtrl,
+            decoration: const InputDecoration(
+              labelText: '金额正则（第 1 个括号为金额）',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            onChanged: (_) => _manualAmount = true,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _merchantCtrl,
+            decoration: const InputDecoration(
+              labelText: '商户正则（第 1 个括号为商户）',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            onChanged: (_) => _manualMerchant = true,
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  initialValue: _category,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: '固定分类（可选）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                        value: '', child: Text('不指定（按商户自动归类）')),
+                    for (final c in ExpenseCategory.all)
+                      DropdownMenuItem(value: c, child: Text(c)),
+                  ],
+                  onChanged: (v) => setState(() => _category = v ?? ''),
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 110,
+                child: DropdownButtonFormField<String>(
+                  initialValue: _currencyIso,
+                  decoration: const InputDecoration(
+                    labelText: '币种',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: Currencies.options.keys
+                      .map((c) =>
+                          DropdownMenuItem(value: c, child: Text(c)))
+                      .toList(),
+                  onChanged: (v) =>
+                      setState(() => _currencyIso = v ?? 'RM'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _subCtrl,
+            decoration: const InputDecoration(
+              labelText: '固定子分类（可选，如 电费）',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          if (_category.isNotEmpty &&
+              ExpenseCategory.subsFor(_category).isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final s in ExpenseCategory.subsFor(_category))
+                  ActionChip(
+                    label: Text(s),
+                    onPressed: () => setState(() => _subCtrl.text = s),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: _methodCtrl,
+            decoration: const InputDecoration(
+              labelText: '付款方式显示名（可选）',
+              hintText: '如 Maybank / GrabPay',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _save,
+            icon: const Icon(Icons.check),
+            label: const Text('保存模板'),
+            style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 14)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _sliceText(TextSpanRange? r) {
+    if (r == null) return '—';
+    final v = r.slice(_sampleCtrl.text).trim();
+    return v.isEmpty ? '—' : '「$v」';
+  }
+
+  Widget _modeSelector() {
+    Widget chip(AnnotateMode m, String label, Color color) {
+      final selected = _mode == m;
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        selectedColor: color.withValues(alpha: 0.25),
+        onSelected: (_) => setState(() => _mode = m),
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      children: [
+        chip(AnnotateMode.amount, '标注金额', Colors.green),
+        chip(AnnotateMode.currency, '标注币种', Colors.blue),
+        chip(AnnotateMode.merchant, '标注商户', Colors.orange),
+      ],
+    );
+  }
+
+  Widget _tokenCanvas(List<TemplateToken> tokens, String sample) {
+    if (tokens.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Text('先在上面粘贴一条示例通知',
+            style: TextStyle(color: Colors.grey, fontSize: 12)),
+      );
+    }
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.grey.shade300),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Wrap(
+        spacing: 2,
+        runSpacing: 2,
+        children: tokens.map((t) {
+          Color? bg;
+          Color fg = Colors.black87;
+          if (_amountSpan?.containsToken(t) ?? false) {
+            bg = Colors.green.withValues(alpha: 0.2);
+            fg = Colors.green.shade800;
+          } else if (_currencySpan?.containsToken(t) ?? false) {
+            bg = Colors.blue.withValues(alpha: 0.2);
+            fg = Colors.blue.shade800;
+          } else if (_merchantSpan?.containsToken(t) ?? false) {
+            bg = Colors.orange.withValues(alpha: 0.25);
+            fg = Colors.orange.shade900;
+          }
+          return InkWell(
+            onTap: () => _tapToken(t),
+            borderRadius: BorderRadius.circular(4),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Text(t.text,
+                  style: TextStyle(fontSize: 13, color: fg)),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}

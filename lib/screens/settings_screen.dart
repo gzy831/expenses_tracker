@@ -1,0 +1,490 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../db/expense_repository.dart';
+import '../models/expense.dart';
+import '../services/export_service.dart';
+import '../services/merchant_classifier.dart';
+import '../services/notification_listener.dart';
+import '../services/settings_store.dart';
+import 'capture_apps_screen.dart';
+import 'parse_templates_screen.dart';
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  static const _state = MethodChannel('expense/state');
+
+  bool? _listenerEnabled;
+  bool _autoCapture = true;
+  List<String> _packages = [];
+  bool _onlineClassify = false;
+  String _defaultPayer = '';
+  String _defaultCurrency = 'RM';
+  Map<String, String> _userMappings = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final enabled = await NotificationListenerBridge.listenerEnabled();
+    final auto = await SettingsStore.isAutoCapture();
+    final pkgs = await SettingsStore.getSupportedPackages();
+    final online = await MerchantClassifier.isOnlineEnabled();
+    final payer = await SettingsStore.getDefaultPayer();
+    final currency = await SettingsStore.getDefaultCurrency();
+    final mappings = await MerchantClassifier.getUserMappings();
+    if (!mounted) return;
+    setState(() {
+      _listenerEnabled = enabled;
+      _autoCapture = auto;
+      _packages = pkgs;
+      _onlineClassify = online;
+      _defaultPayer = payer;
+      _defaultCurrency = currency;
+      _userMappings = mappings;
+    });
+  }
+
+  Future<void> _openListenerSettings() async {
+    await _state.invokeMethod('openListenerSettings');
+  }
+
+  Future<void> _toggleAuto(bool v) async {
+    setState(() => _autoCapture = v);
+    await SettingsStore.setAutoCapture(v);
+  }
+
+  Future<void> _toggleOnline(bool v) async {
+    setState(() => _onlineClassify = v);
+    await MerchantClassifier.setOnlineEnabled(v);
+  }
+
+  Future<void> _export() async {
+    final expenses = await ExpenseRepository.instance.getExpenses();
+    if (expenses.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('暂无记录可导出')));
+      }
+      return;
+    }
+    await ExportService.exportCsv(expenses);
+  }
+
+  Future<void> _editDefaults() async {
+    final payerCtrl = TextEditingController(text: _defaultPayer);
+    String currency = _defaultCurrency;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('记账偏好'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: payerCtrl,
+                decoration: const InputDecoration(
+                  labelText: '默认付款人',
+                  prefixIcon: Icon(Icons.person),
+                ),
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<String>(
+                initialValue: currency,
+                decoration: const InputDecoration(
+                  labelText: '默认币种',
+                  prefixIcon: Icon(Icons.currency_exchange),
+                ),
+                items: Currencies.options.keys
+                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                    .toList(),
+                onChanged: (v) => setState(() => currency = v!),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('保存')),
+          ],
+        ),
+      ),
+    );
+    if (saved == true) {
+      await SettingsStore.setDefaultPayer(payerCtrl.text.trim());
+      await SettingsStore.setDefaultCurrency(currency);
+      setState(() {
+        _defaultPayer = payerCtrl.text.trim();
+        _defaultCurrency = currency;
+      });
+    }
+  }
+
+  Future<void> _manageMappings() async {
+    final result = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _MappingSheet(
+        mappings: _userMappings,
+        onChanged: () async {
+          final m = await MerchantClassifier.getUserMappings();
+          if (mounted) {
+            setState(() => _userMappings = m);
+          }
+        },
+      ),
+    );
+    if (result == true && mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _manageCaptureApps() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const CaptureAppsScreen()),
+    );
+    if (changed == true) await _load();
+  }
+
+  Future<void> _manageTemplates() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const ParseTemplatesScreen()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('设置')),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _permissionCard(),
+            const SizedBox(height: 16),
+            SwitchListTile(
+              secondary: const Icon(Icons.auto_awesome),
+              title: const Text('自动抓取付款通知'),
+              subtitle: const Text('关闭后不再自动记录新付款'),
+              value: _autoCapture,
+              onChanged: _toggleAuto,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.person),
+              title: const Text('记账偏好'),
+              subtitle: Text(
+                  '默认付款人：${_defaultPayer.isEmpty ? '未设置' : _defaultPayer}（自动抓取时会用它）\n默认币种：$_defaultCurrency'),
+              isThreeLine: true,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _editDefaults,
+            ),
+            const Divider(),
+            SwitchListTile(
+              secondary: const Icon(Icons.cloud_sync),
+              title: const Text('联网自动归类商户'),
+              subtitle: const Text(
+                  '本地知识库未覆盖的新商户会尝试联网查询类型（默认建议关闭，离线稳定）'),
+              value: _onlineClassify,
+              onChanged: _toggleOnline,
+            ),
+            ListTile(
+              leading: const Icon(Icons.store_mall_directory),
+              title: const Text('商户归类规则'),
+              subtitle: Text(
+                  '已自定义 ${_userMappings.length} 条\n内置覆盖 TNB→日常·电费、7-Eleven→购物·日用 等'),
+              isThreeLine: true,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _manageMappings,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.download),
+              title: const Text('导出 CSV'),
+              subtitle: const Text('把全部记录导出为 CSV 文件'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _export,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.apps),
+              title: const Text('抓取哪些 App'),
+              subtitle: Text(
+                _packages.isEmpty
+                    ? '未选择（点此勾选已安装的付款/银行 App）'
+                    : '已选 ${_packages.length} 个：'
+                        '${_packages.take(3).join('、')}'
+                        '${_packages.length > 3 ? ' …' : ''}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _manageCaptureApps,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.code),
+              title: const Text('解析模板'),
+              subtitle: const Text('自定义从通知原文里提取金额 / 商户的正则规则'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _manageTemplates,
+            ),
+            const Divider(),
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text(
+                '使用说明\n\n'
+                '1. 开启「通知使用权」后，凡是你勾选的 App（Touch n Go、Boost、GrabPay、银行 App、Google Pay 等）弹出付款通知时，App 会自动读取金额、币种、商户、付款方式并记录；付款人默认使用「记账偏好」里的默认付款人。\n'
+                '2. 在「抓取哪些 App」里勾选要抓取的应用；安卓只能读取系统通知，读不到 App 内部明细，且通知里若没有金额则不会被记录。\n'
+                '3. 「解析模板」不用写正则：粘贴一条真实通知，点选哪些字是金额/币种/商户，App 自动生成规则；还能给这个 App 固定分类和子分类，例如 myTNB → 日常·电费。\n'
+                '4. 分类是两级的（大类·子分类，如 日常·电费、餐饮·咖啡）；内置知识库会自动归类，也可在「商户归类规则」里自定义到子分类。\n'
+                '5. 分账：一条账单可拆成多个分账组，例如 RM60 拆成「RM40 我和 A 平分」+「RM20 B 和 C 平分」；统计页会按人分开显示。\n'
+                '6. 非 RM 币种可记录原币金额并手动填汇率，自动折算为 RM 汇总。\n'
+                '7. 记录支持付款人、参与人、地点（可实时定位）。\n'
+                '8. 为保持后台稳定，请在系统设置中为本 App 关闭电池优化。\n'
+                '9. 所有数据仅保存在本机，不会上传到任何服务器。',
+                style: TextStyle(
+                    color: Colors.grey, fontSize: 13, height: 1.5),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _permissionCard() {
+    final enabled = _listenerEnabled;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.notifications_active,
+                    color: enabled == true ? Colors.green : Colors.orange),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    enabled == null
+                        ? '正在检查权限状态…'
+                        : (enabled ? '通知使用权：已开启' : '通知使用权：未开启'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  tooltip: '重新检查',
+                  onPressed: _load,
+                ),
+              ],
+            ),
+            if (enabled == false) ...[
+              const SizedBox(height: 12),
+              const Text(
+                '需要在系统设置中允许本 App 读取通知，才能自动记录付款。',
+                style: TextStyle(fontSize: 13, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _openListenerSettings,
+                icon: const Icon(Icons.settings),
+                label: const Text('去开启通知使用权'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MappingSheet extends StatefulWidget {
+  final Map<String, String> mappings;
+  final VoidCallback onChanged;
+  const _MappingSheet({required this.mappings, required this.onChanged});
+
+  @override
+  State<_MappingSheet> createState() => _MappingSheetState();
+}
+
+class _MappingSheetState extends State<_MappingSheet> {
+  late final TextEditingController _merchantCtrl;
+  late final TextEditingController _categoryCtrl;
+  late final TextEditingController _subCtrl;
+  late Map<String, String> _mappings;
+
+  @override
+  void initState() {
+    super.initState();
+    _merchantCtrl = TextEditingController();
+    _categoryCtrl = TextEditingController();
+    _subCtrl = TextEditingController();
+    _mappings = widget.mappings;
+  }
+
+  @override
+  void dispose() {
+    _merchantCtrl.dispose();
+    _categoryCtrl.dispose();
+    _subCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    final merchant = _merchantCtrl.text.trim();
+    final category = _categoryCtrl.text.trim();
+    final sub = _subCtrl.text.trim();
+    if (merchant.isEmpty || category.isEmpty) return;
+    await MerchantClassifier.setUserMapping(merchant, category, sub);
+    setState(() {
+      _mappings[merchant.toLowerCase()] =
+          sub.isEmpty ? category : '$category|$sub';
+      _merchantCtrl.clear();
+      _categoryCtrl.clear();
+      _subCtrl.clear();
+    });
+    widget.onChanged();
+  }
+
+  /// Renders a stored override ("购物" / "日常|电费") as a readable label.
+  String _label(String v) => v.contains('|') ? v.replaceFirst('|', '·') : v;
+
+  Future<void> _remove(String merchant) async {
+    await MerchantClassifier.removeUserMapping(merchant);
+    setState(() => _mappings.remove(merchant));
+    widget.onChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.store_mall_directory, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  const Text('商户归类规则',
+                      style:
+                          TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '按商户名称包含的文字匹配。优先用自定义规则，其次用内置知识库（TNB→日常·电费、7-Eleven→购物·日用 等）。子分类可留空。',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextField(
+                      controller: _merchantCtrl,
+                      decoration: const InputDecoration(
+                        hintText: '商户名（如 myTNB）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _categoryCtrl,
+                      decoration: const InputDecoration(
+                        hintText: '大类（如 日常）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _subCtrl,
+                      decoration: const InputDecoration(
+                        hintText: '子分类（可选，如 电费）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    onPressed: _add,
+                    icon: const Icon(Icons.add),
+                    tooltip: '添加规则',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_mappings.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('还没有自定义规则',
+                      style: TextStyle(color: Colors.grey)),
+                )
+              else
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final e in _mappings.entries)
+                        ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.label),
+                          title: Text(e.key),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Chip(label: Text(_label(e.value))),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline,
+                                    size: 20),
+                                onPressed: () => _remove(e.key),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
