@@ -3,10 +3,14 @@ import 'package:flutter/services.dart';
 
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
+import '../services/catalog_store.dart';
 import '../services/location_service.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
 import '../services/parse_template_store.dart';
+import '../services/payment_method_store.dart';
+import '../services/place_store.dart';
+import '../services/split_calculator.dart';
 import '../services/settings_store.dart';
 import 'template_edit_screen.dart';
 
@@ -14,7 +18,11 @@ import 'template_edit_screen.dart';
 /// Returns true from the route when the user saved a record.
 class AddExpenseScreen extends StatefulWidget {
   final Expense? expense;
-  const AddExpenseScreen({super.key, this.expense});
+
+  /// Preselected record type (支出 / 收入 / 还款). Ignored when [expense] is set.
+  final String? initialKind;
+
+  const AddExpenseScreen({super.key, this.expense, this.initialKind});
 
   @override
   State<AddExpenseScreen> createState() => _AddExpenseScreenState();
@@ -25,12 +33,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late final TextEditingController _amountCtrl;
   late final TextEditingController _fxCtrl;
   late final TextEditingController _merchantCtrl;
+  late final TextEditingController _shopCtrl;
   late final TextEditingController _locationCtrl;
   late final TextEditingController _payerCtrl;
   late final TextEditingController _participantCtrl;
   late final TextEditingController _noteCtrl;
   late final TextEditingController _subCtrl;
+  late final TextEditingController _counterpartyCtrl;
 
+  late String _kind;
   late String _category;
   late String _paymentMethod;
   late String _currency;
@@ -40,10 +51,22 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late DateTime _date;
   late TimeOfDay _time;
   bool _locating = false;
+  final bool _searchingPlace = false;
 
-  /// Explicit split groups (empty => simple AA over payer + participants).
+  /// Runtime catalog (built-in + user additions).
+  List<String> _cats = List.of(ExpenseCategory.all);
+  Map<String, List<String>> _subMap = {};
+  List<String> _knownPeople = [];
+  List<String> _paymentOptions = List.of(PaymentMethods.all);
+
+  /// Explicit split groups (empty => 未启用分账).
   late List<SplitGroup> _splits;
   late List<TextEditingController> _splitCtrls;
+
+  /// When true the section amounts are recomputed automatically from the bill
+  /// total (even split with cent-level rounding). Turning it off lets the user
+  /// type amounts and shows a mismatch warning instead.
+  bool _autoSplit = true;
 
   /// Payer name configured in Settings. It is also the identity used for "我"
   /// inside split groups, so per-person statistics line up with the list screen.
@@ -51,6 +74,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   bool get _isEdit => widget.expense != null;
   bool get _isForeign => _currency != 'RM';
+  bool get _isExpenseKind => _kind == RecordKind.expense;
+  bool get _isTransfer => _kind == RecordKind.transfer;
+  bool get _isIncome => _kind == RecordKind.income;
+
+  /// Income / repayment rows never carry split groups or a shop location.
+  bool get _showSplitSections => _isExpenseKind;
+  bool get _showPlaceSections => _isExpenseKind;
 
   @override
   void initState() {
@@ -65,11 +95,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _fxCtrl = TextEditingController(
         text: e?.fxRate != null ? e!.fxRate!.toStringAsFixed(4) : '');
     _merchantCtrl = TextEditingController(text: e?.merchant ?? '');
+    _shopCtrl = TextEditingController(text: e?.shop ?? '');
     _locationCtrl = TextEditingController(text: e?.location ?? '');
     _payerCtrl = TextEditingController(text: e?.payer ?? '');
     _participantCtrl = TextEditingController();
     _noteCtrl = TextEditingController(text: e?.note ?? '');
     _subCtrl = TextEditingController(text: e?.subCategory ?? '');
+    _counterpartyCtrl = TextEditingController(text: e?.counterparty ?? '');
+    _kind = e?.kind ?? widget.initialKind ?? RecordKind.expense;
     _category = ExpenseCategory.safe(e?.category ?? '其他');
     _paymentMethod = PaymentMethods.safe(e?.paymentMethod ?? '其他');
     _locationLat = e?.locationLat;
@@ -83,14 +116,28 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         e?.dateTime.month ?? DateTime.now().month,
         e?.dateTime.day ?? DateTime.now().day);
     _time = TimeOfDay.fromDateTime(e?.dateTime ?? DateTime.now());
+    _amountCtrl.addListener(_onAmountChanged);
     _loadDefaults();
   }
 
   Future<void> _loadDefaults() async {
     final payer = await SettingsStore.getDefaultPayer();
     final currency = await SettingsStore.getDefaultCurrency();
+    final cats = await CatalogStore.getCategories();
+    final subs = await CatalogStore.getSubCategories();
+    final people = await CatalogStore.getParticipants();
+    final methods = await PaymentMethodStore.getMethods();
     if (!mounted) return;
     setState(() {
+      _cats = cats;
+      _subMap = subs;
+      _knownPeople = people;
+      _paymentOptions = methods;
+      if (!_paymentOptions.contains(_paymentMethod)) {
+        // The saved method may be a custom one that was removed later.
+        _paymentOptions = [..._paymentOptions, _paymentMethod];
+      }
+      if (!_cats.contains(_category)) _cats.add(_category);
       _defaultPayer = payer.trim();
       if (_payerCtrl.text.trim().isEmpty && _defaultPayer.isNotEmpty) {
         _payerCtrl.text = _defaultPayer;
@@ -103,14 +150,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   @override
   void dispose() {
+    _amountCtrl.removeListener(_onAmountChanged);
     _amountCtrl.dispose();
     _fxCtrl.dispose();
     _merchantCtrl.dispose();
+    _shopCtrl.dispose();
     _locationCtrl.dispose();
     _payerCtrl.dispose();
     _participantCtrl.dispose();
     _noteCtrl.dispose();
     _subCtrl.dispose();
+    _counterpartyCtrl.dispose();
     for (final c in _splitCtrls) {
       c.dispose();
     }
@@ -138,6 +188,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     }
     return pool;
   }
+
+  /// Bill total in RM (the currency split groups are expressed in).
+  double get _amountInRM {
+    final input = double.tryParse(_amountCtrl.text.trim()) ?? 0;
+    if (!_isForeign) return input;
+    final fx = double.tryParse(_fxCtrl.text.trim()) ?? 0;
+    return input * fx;
+  }
+
+  int get _totalCents => (_amountInRM * 100).round();
 
   Future<void> _pickDate() async {
     final d = await showDatePicker(
@@ -168,28 +228,157 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     });
   }
 
+  /// Live location: coordinates + reverse-geocoded address shown right away.
   Future<void> _locate() async {
     setState(() => _locating = true);
-    final (lat, lng) = await LocationService.getCurrent();
+    final r = await LocationService.currentWithAddress();
     if (!mounted) return;
     setState(() {
       _locating = false;
-      _locationLat = lat;
-      _locationLng = lng;
+      _locationLat = r.lat;
+      _locationLng = r.lng;
+      if (r.hasCoords && r.address.isNotEmpty) {
+        _locationCtrl.text = r.address;
+      }
     });
-    if (lat == null) {
+    if (!r.hasCoords) {
       _toast('无法获取位置，请检查定位权限');
+    } else if (r.address.isEmpty) {
+      _toast('已取到坐标，但地址解析失败（可手动输入或搜索店名）');
     } else {
-      _toast('已记录当前位置（可在地点栏补充文字）');
+      _toast('已填入当前地址');
     }
   }
 
-  void _addParticipant() {
-    final name = _participantCtrl.text.trim();
+  // ---- Catalog editing ----------------------------------------------------
+
+  Future<void> _addCategoryDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增分类'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '分类名称',
+            hintText: '例如 宠物 / 礼物',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await CatalogStore.addCategory(name);
+    final cats = await CatalogStore.getCategories();
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _cats = cats;
+      _subMap = subs;
+      _category = name;
+      _subCtrl.text = '';
+    });
+  }
+
+  Future<void> _addSubCategoryDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('为「$_category」新增子分类'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '子分类名称',
+            hintText: '例如 电费 / 咖啡',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await CatalogStore.addSubCategory(_category, name);
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _subMap = subs;
+      _subCtrl.text = name;
+    });
+  }
+
+  Future<void> _addPaymentMethodDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增付款方式'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: '名称',
+                hintText: '例如 Maybank Visa 2607 / CIMB 转账',
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text('每张卡、每个账户各建一条，统计页就能分开看流水。',
+                style: TextStyle(fontSize: 11, color: Colors.grey)),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await PaymentMethodStore.add(name);
+    final list = await PaymentMethodStore.getMethods();
+    if (!mounted) return;
+    setState(() {
+      _paymentOptions = list;
+      _paymentMethod = name;
+    });
+  }
+
+  void _addParticipant() {    final name = _participantCtrl.text.trim();
     if (name.isEmpty) return;
     setState(() {
-      _participants.add(name);
+      if (!_participants.contains(name)) _participants.add(name);
       _participantCtrl.clear();
+    });
+    // Remember for the next expense too.
+    CatalogStore.addParticipant(name);
+    if (!_knownPeople.contains(name)) {
+      setState(() => _knownPeople = [..._knownPeople, name]);
+    }
+  }
+
+  void _addExistingPerson(String name) {
+    setState(() {
+      if (!_participants.contains(name)) _participants.add(name);
     });
   }
 
@@ -204,14 +393,86 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     }
   }
 
+  // ---- Shop / place picker ------------------------------------------------
+
+  Future<void> _pickPlace() async {
+    final chosen = await showModalBottomSheet<PlaceCandidate>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _PlacePickerSheet(
+        initialQuery: _shopCtrl.text.trim(),
+        lat: _locationLat,
+        lng: _locationLng,
+      ),
+    );
+    if (chosen == null) return;
+    setState(() {
+      _shopCtrl.text = chosen.name;
+      if (chosen.address.isNotEmpty) _locationCtrl.text = chosen.address;
+      _locationLat = chosen.lat ?? _locationLat;
+      _locationLng = chosen.lng ?? _locationLng;
+    });
+    await PlaceStore.upsert(SavedPlace(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      shop: chosen.name,
+      address: chosen.address,
+      lat: chosen.lat,
+      lng: chosen.lng,
+    ));
+    _toast('已保存店名与地点');
+  }
+
   // ---- Split groups -------------------------------------------------------
 
-  void _addSplit() {
-    final g = SplitGroup(amount: 0, people: [_payerName]);
+  /// Even split with cent-level rounding: base = floor(total/n), the remaining
+  /// cents go to the first groups. RM10/3 -> 3.34 / 3.33 / 3.33,
+  /// RM20/3 -> 6.67 / 6.67 / 6.66.
+  void _redistributeSplits() {
+    if (!_autoSplit || _splits.isEmpty) return;
+    final shares = SplitCalculator.evenSplit(_totalCents, _splits.length);
+    for (var i = 0; i < shares.length; i++) {
+      _splits[i].amount = shares[i];
+      final text = shares[i].toStringAsFixed(2);
+      if (_splitCtrls[i].text != text) _splitCtrls[i].text = text;
+    }
+  }
+
+  void _onAmountChanged() {
+    if (!mounted) return;
     setState(() {
-      _splits.add(g);
+      if (_autoSplit) _redistributeSplits();
+    });
+  }
+
+  void _toggleSplitEnabled(bool on) {
+    setState(() {
+      if (on) {
+        _splits = [
+          SplitGroup(amount: _amountInRM, people: List.of(_peoplePool)),
+        ];
+        for (final c in _splitCtrls) {
+          c.dispose();
+        }
+        _splitCtrls = [
+          TextEditingController(text: _amountInRM.toStringAsFixed(2)),
+        ];
+        if (_autoSplit) _redistributeSplits();
+      } else {
+        _splits = [];
+        for (final c in _splitCtrls) {
+          c.dispose();
+        }
+        _splitCtrls = [];
+      }
+    });
+  }
+
+  void _addSplit() {
+    setState(() {
+      _splits.add(SplitGroup(amount: 0, people: List.of(_peoplePool)));
       _splitCtrls.add(TextEditingController(text: ''));
     });
+    if (_autoSplit) _redistributeSplits();
   }
 
   void _removeSplit(int i) {
@@ -219,6 +480,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       _splits.removeAt(i);
       _splitCtrls.removeAt(i).dispose();
     });
+    if (_autoSplit) _redistributeSplits();
   }
 
   void _syncSplitAmounts() {
@@ -272,8 +534,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     );
     if (tpl == null) return;
     final all = await ParseTemplateStore.getAll();
-    final idx = all
-        .indexWhere((t) => t.package.isNotEmpty && t.package == tpl.package);
+    final idx = all.indexWhere((t) => t.package == tpl.package);
     if (idx >= 0) {
       all[idx] = ParseTemplate.fromJson({...tpl.toJson(), 'id': all[idx].id});
     } else {
@@ -285,6 +546,22 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+
+    if (_isTransfer && _counterpartyCtrl.text.trim().isEmpty) {
+      _toast('还款记录需要填写「还给谁」');
+      return;
+    }
+
+    // A sub-category the user typed but never saved becomes a permanent option
+    // of the current category, so the next record can pick it from the chips.
+    final typedSub = _subCtrl.text.trim();
+    if (typedSub.isNotEmpty &&
+        !(_subMap[_category] ?? const <String>[]).contains(typedSub)) {
+      await CatalogStore.addSubCategory(_category, typedSub);
+      final subs = await CatalogStore.getSubCategories();
+      if (mounted) setState(() => _subMap = subs);
+    }
+
     final inputAmount = double.parse(_amountCtrl.text.trim());
     double fx = 1.0;
     double? storedFx;
@@ -298,17 +575,34 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
     _syncSplitAmounts();
     if (_splits.isNotEmpty) {
-      final sum = _splits.fold<double>(0, (s, g) => s + g.amount);
-      if ((sum - amountInRM).abs() > 0.01) {
-        _toast('分账组合计 RM ${sum.toStringAsFixed(2)} '
-            '与账单金额 RM ${amountInRM.toStringAsFixed(2)} 不一致');
-        return;
-      }
       for (final g in _splits) {
         if (g.people.isEmpty) {
           _toast('每个分账组至少选 1 个人');
           return;
         }
+      }
+      final sum = _splits.fold<double>(0, (s, g) => s + g.amount);
+      if (!_autoSplit && (sum - amountInRM).abs() > 0.01) {
+        // Manual mode: warn, but let the user save anyway.
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('分账金额与账单不一致'),
+            content: Text('分账组合计 RM ${sum.toStringAsFixed(2)}，'
+                '账单金额 RM ${amountInRM.toStringAsFixed(2)}。\n'
+                '差额 RM ${(amountInRM - sum).toStringAsFixed(2)}。\n'
+                '仍然保存吗？（统计会按分账组合计计算）'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('返回修改')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('仍然保存')),
+            ],
+          ),
+        );
+        if (ok != true) return;
       }
     }
 
@@ -316,22 +610,33 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final dt = DateTime(_date.year, _date.month, _date.day, _time.hour,
         _time.minute);
 
+    // Transfers keep a fixed category so they never pollute the category pie.
+    final categoryToStore = _isTransfer ? '转账' : _category;
+    final subToStore = _isTransfer ? '还款' : _subCtrl.text.trim();
+    final splitsToStore =
+        _isExpenseKind ? _splits.map((g) => g.copy()).toList() : <SplitGroup>[];
+    final participantsToStore =
+        _isExpenseKind ? List.of(_participants) : <String>[];
+
     if (_isEdit) {
       final e = widget.expense!;
       e.amount = amountInRM;
       e.merchant = _merchantCtrl.text.trim();
-      e.category = _category;
-      e.subCategory = _subCtrl.text.trim();
+      e.shop = _showPlaceSections ? _shopCtrl.text.trim() : '';
+      e.category = categoryToStore;
+      e.subCategory = subToStore;
       e.note = _noteCtrl.text.trim();
       e.createdAt = dt.millisecondsSinceEpoch;
       e.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      e.kind = _kind;
+      e.counterparty = _counterpartyCtrl.text.trim();
       e.paymentMethod = _paymentMethod;
-      e.location = _locationText;
-      e.locationLat = _locationLat;
-      e.locationLng = _locationLng;
+      e.location = _showPlaceSections ? _locationText : '';
+      e.locationLat = _showPlaceSections ? _locationLat : null;
+      e.locationLng = _showPlaceSections ? _locationLng : null;
       e.payer = _payerCtrl.text.trim();
-      e.participants = List.of(_participants);
-      e.splits = _splits.map((g) => g.copy()).toList();
+      e.participants = participantsToStore;
+      e.splits = splitsToStore;
       e.currency = _currency;
       e.currencyAmount = storedCurAmount;
       e.fxRate = storedFx;
@@ -340,17 +645,20 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       await repo.add(Expense(
         amount: amountInRM,
         merchant: _merchantCtrl.text.trim(),
-        category: _category,
-        subCategory: _subCtrl.text.trim(),
+        shop: _showPlaceSections ? _shopCtrl.text.trim() : '',
+        category: categoryToStore,
+        subCategory: subToStore,
         note: _noteCtrl.text.trim(),
         createdAt: dt.millisecondsSinceEpoch,
+        kind: _kind,
+        counterparty: _counterpartyCtrl.text.trim(),
         paymentMethod: _paymentMethod,
-        location: _locationText,
-        locationLat: _locationLat,
-        locationLng: _locationLng,
+        location: _showPlaceSections ? _locationText : '',
+        locationLat: _showPlaceSections ? _locationLat : null,
+        locationLng: _showPlaceSections ? _locationLng : null,
         payer: _effectivePayer,
-        participants: List.of(_participants),
-        splits: _splits.map((g) => g.copy()).toList(),
+        participants: participantsToStore,
+        splits: splitsToStore,
         currency: _currency,
         currencyAmount: storedCurAmount,
         fxRate: storedFx,
@@ -368,6 +676,52 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                    value: RecordKind.expense,
+                    label: Text('支出'),
+                    icon: Icon(Icons.arrow_upward, size: 16)),
+                ButtonSegment(
+                    value: RecordKind.income,
+                    label: Text('收入'),
+                    icon: Icon(Icons.arrow_downward, size: 16)),
+                ButtonSegment(
+                    value: RecordKind.transfer,
+                    label: Text('还款'),
+                    icon: Icon(Icons.swap_horiz, size: 16)),
+              ],
+              selected: {_kind},
+              onSelectionChanged: (v) => setState(() {
+                final wasTransfer = _isTransfer;
+                _kind = v.first;
+                if (_isTransfer) {
+                  _category = '转账';
+                  for (final c in _splitCtrls) {
+                    c.dispose();
+                  }
+                  _splitCtrls = [];
+                  _splits = [];
+                  _participants = [];
+                } else if (wasTransfer && _category == '转账') {
+                  // Leaving 还款: don't leave the forced 转账 category behind.
+                  _category = '其他';
+                }
+              }),
+            ),
+            const SizedBox(height: 8),
+            if (_isIncome)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('收入不计入「月总开销」，单独统计并计入净现金流。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
+              ),
+            if (_isTransfer)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('还款会按账单月份从最早的一笔开始冲抵对方欠款。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
+              ),
             Row(
               children: [
                 Expanded(
@@ -425,18 +779,56 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   if (n == null || n <= 0) return '汇率格式不正确';
                   return null;
                 },
+                onChanged: (_) {
+                  if (_autoSplit) setState(() => _redistributeSplits());
+                },
               ),
             ],
             const SizedBox(height: 16),
             TextFormField(
               controller: _merchantCtrl,
-              decoration: const InputDecoration(
-                labelText: '商户 / 用途',
-                prefixIcon: Icon(Icons.storefront),
-                border: OutlineInputBorder(),
-                suffixIcon: Icon(Icons.auto_fix_high, size: 20),
+              decoration: InputDecoration(
+                labelText: _isIncome
+                    ? '收入来源'
+                    : (_isTransfer ? '还款备注（可选）' : '商户 / 用途'),
+                prefixIcon: Icon(_isIncome
+                    ? Icons.savings
+                    : (_isTransfer ? Icons.swap_horiz : Icons.storefront)),
+                border: const OutlineInputBorder(),
+                suffixIcon: const Icon(Icons.auto_fix_high, size: 20),
+                helperText: _isIncome
+                    ? '谁给的钱/来源，例如 Gaji、客户付款'
+                    : (_isTransfer
+                        ? '例如 8 月晚餐 AA 还款'
+                        : '「商户/用途」是这笔钱花在谁身上或用来做什么（如 Grab、电费）；'
+                            '分类请用下面的「分类」；「店名」才是具体门店，用于记地点'),
+                helperStyle: const TextStyle(fontSize: 11),
+                helperMaxLines: 3,
               ),
               onTapOutside: (_) => FocusScope.of(context).unfocus(),
+            ),
+            if (_showPlaceSections) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _shopCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '店名（可选，可多门店）',
+                      prefixIcon: Icon(Icons.store_mall_directory),
+                      border: OutlineInputBorder(),
+                      hintText: '例如 7-Eleven / TNB',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  onPressed: _searchingPlace ? null : _pickPlace,
+                  icon: const Icon(Icons.search),
+                  tooltip: '搜索并保存门店地点',
+                ),
+              ],
             ),
             Align(
               alignment: Alignment.centerRight,
@@ -446,23 +838,28 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 label: const Text('智能归类'),
               ),
             ),
+            ],
+            if (!_isTransfer) ...[
             DropdownButtonFormField<String>(
-              initialValue: _category,
-              decoration: const InputDecoration(
+              initialValue: _cats.contains(_category) ? _category : null,
+              decoration: InputDecoration(
                 labelText: '分类',
-                prefixIcon: Icon(Icons.category),
-                border: OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.category),
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: '新增分类',
+                  onPressed: _addCategoryDialog,
+                ),
               ),
-              items: ExpenseCategory.all
+              items: _cats
                   .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                   .toList(),
               onChanged: (v) => setState(() {
                 _category = v!;
                 // Sub-category list depends on the top-level category.
-                if (!ExpenseCategory.subsFor(_category)
-                    .contains(_subCtrl.text.trim())) {
-                  _subCtrl.text = '';
-                }
+                final subs = _subMap[_category] ?? const <String>[];
+                if (!subs.contains(_subCtrl.text.trim())) _subCtrl.text = '';
               }),
             ),
             const SizedBox(height: 12),
@@ -474,73 +871,103 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 border: OutlineInputBorder(),
               ),
             ),
-            if (ExpenseCategory.subsFor(_category).isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  for (final s in ExpenseCategory.subsFor(_category))
-                    ActionChip(
-                      label: Text(s, style: const TextStyle(fontSize: 12)),
-                      onPressed: () => setState(() => _subCtrl.text = s),
-                    ),
-                ],
-              ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final s in (_subMap[_category] ?? const <String>[]))
+                  ActionChip(
+                    label: Text(s, style: const TextStyle(fontSize: 12)),
+                    onPressed: () => setState(() => _subCtrl.text = s),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label: const Text('新增子分类',
+                      style: TextStyle(fontSize: 12)),
+                  onPressed: _addSubCategoryDialog,
+                ),
+              ],
+            ),
             ],
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
-              initialValue: _paymentMethod,
-              decoration: const InputDecoration(
+              initialValue: _paymentOptions.contains(_paymentMethod)
+                  ? _paymentMethod
+                  : null,
+              decoration: InputDecoration(
                 labelText: '付款方式',
-                prefixIcon: Icon(Icons.payment),
-                border: OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.payment),
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: '新增付款方式（可加多张卡）',
+                  onPressed: _addPaymentMethodDialog,
+                ),
               ),
-              items: PaymentMethods.all
+              items: _paymentOptions
                   .map((p) => DropdownMenuItem(value: p, child: Text(p)))
                   .toList(),
               onChanged: (v) => setState(() => _paymentMethod = v!),
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    controller: _locationCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '地点',
-                      prefixIcon: Icon(Icons.place),
-                      border: OutlineInputBorder(),
+            if (_showPlaceSections)
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _locationCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '地点 / 地址',
+                        prefixIcon: Icon(Icons.place),
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                IconButton.filledTonal(
-                  onPressed: _locating ? null : _locate,
-                  icon: _locating
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.my_location),
-                  tooltip: '获取当前位置',
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
+                  const SizedBox(width: 12),
+                  IconButton.filledTonal(
+                    onPressed: _locating ? null : _locate,
+                    icon: _locating
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.my_location),
+                    tooltip: '获取当前位置并显示地址',
+                  ),
+                ],
+              ),
+            if (_showPlaceSections) const SizedBox(height: 16),
             TextFormField(
               controller: _payerCtrl,
-              decoration: const InputDecoration(
-                labelText: '付款人',
-                prefixIcon: Icon(Icons.person),
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: _isTransfer ? '从（谁付的钱）' : '付款人',
+                prefixIcon: const Icon(Icons.person),
+                border: const OutlineInputBorder(),
               ),
               onChanged: (_) => setState(() {}),
             ),
-            const SizedBox(height: 16),
-            _buildParticipants(),
-            const SizedBox(height: 16),
-            _buildSplits(),
+            if (_isTransfer) ...[
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _counterpartyCtrl,
+                decoration: const InputDecoration(
+                  labelText: '还给谁（收款方）',
+                  prefixIcon: Icon(Icons.person_add_alt),
+                  border: OutlineInputBorder(),
+                  hintText: '例如 Person1',
+                  helperText: '这笔钱会先冲抵该人最早月份的欠款',
+                  helperStyle: TextStyle(fontSize: 11),
+                  helperMaxLines: 2,
+                ),
+              ),
+            ],
+            if (_showSplitSections) ...[
+              const SizedBox(height: 16),
+              _buildParticipants(),
+              const SizedBox(height: 16),
+              _buildSplits(),
+            ],
             const SizedBox(height: 16),
             Row(
               children: [
@@ -596,6 +1023,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Widget _buildParticipants() {
+    final suggestions = _knownPeople
+        .where((p) => !_participants.contains(p) && p != _payerName)
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -621,6 +1051,21 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               ),
           ],
         ),
+        if (suggestions.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final p in suggestions)
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label: Text(p, style: const TextStyle(fontSize: 12)),
+                  onPressed: () => _addExistingPerson(p),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 8),
         Row(
           children: [
@@ -628,7 +1073,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
               child: TextField(
                 controller: _participantCtrl,
                 decoration: const InputDecoration(
-                  hintText: '输入参与人姓名（可加多个）',
+                  hintText: '输入参与人姓名（会保存供下次使用）',
                   isDense: true,
                   border: OutlineInputBorder(),
                 ),
@@ -650,6 +1095,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   Widget _buildSplits() {
     final pool = _peoplePool;
     final total = _splits.fold<double>(0, (s, g) => s + g.amount);
+    final bill = _amountInRM;
+    final mismatch = _splits.isNotEmpty && (total - bill).abs() > 0.01;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -660,29 +1107,54 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             const Text('Split bill 分账',
                 style: TextStyle(fontWeight: FontWeight.w600)),
             const Spacer(),
-            TextButton.icon(
-              onPressed: _addSplit,
-              icon: const Icon(Icons.add, size: 18),
-              label: const Text('加分账组'),
+            Switch(
+              value: _splits.isNotEmpty,
+              onChanged: _toggleSplitEnabled,
             ),
           ],
         ),
         if (_splits.isEmpty)
           const Text(
             '未启用分账：整单按「付款人 + 参与人」平均分摊。\n'
-            '需要「40 由我和 A 平分、20 由 B 和 C 平分」这种拆法时，点「加分账组」。',
+            '需要「40 由我和 A 平分、20 由 B 和 C 平分」这种拆法时，打开右上开关。',
             style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
           )
         else ...[
+          Row(
+            children: [
+              Expanded(
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  value: _autoSplit,
+                  title: const Text('自动均分金额',
+                      style: TextStyle(fontSize: 13)),
+                  subtitle: const Text('按分账组数自动分配，余数补给前面的组',
+                      style: TextStyle(fontSize: 11)),
+                  onChanged: (v) => setState(() {
+                    _autoSplit = v;
+                    if (v) _redistributeSplits();
+                  }),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _addSplit,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('加组'),
+              ),
+            ],
+          ),
           for (var i = 0; i < _splits.length; i++) _splitCard(i, pool),
           Padding(
             padding: const EdgeInsets.only(top: 4, left: 4),
             child: Text(
               '分账组合计 RM ${total.toStringAsFixed(2)}'
-              '（需与账单金额一致）',
+              '${mismatch ? ' · 与账单 RM ${bill.toStringAsFixed(2)} 不一致' : '（与账单一致）'}',
               style: TextStyle(
                 fontSize: 12,
-                color: Theme.of(context).colorScheme.primary,
+                color: mismatch
+                    ? Colors.redAccent
+                    : Theme.of(context).colorScheme.primary,
               ),
             ),
           ),
@@ -719,15 +1191,18 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   width: 130,
                   child: TextField(
                     controller: _splitCtrls[i],
+                    enabled: !_autoSplit,
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
                     ],
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: '金额 (RM)',
                       isDense: true,
-                      border: OutlineInputBorder(),
+                      border: const OutlineInputBorder(),
+                      helperText: _autoSplit ? '自动计算' : null,
+                      helperStyle: const TextStyle(fontSize: 11),
                     ),
                     onChanged: (_) {
                       _syncSplitAmounts();
@@ -763,6 +1238,199 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                     onSelected: (_) => _toggleSplitPerson(i, p),
                   ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom sheet: saved places + online search near the current position.
+class _PlacePickerSheet extends StatefulWidget {
+  final String initialQuery;
+  final double? lat;
+  final double? lng;
+  const _PlacePickerSheet({
+    required this.initialQuery,
+    this.lat,
+    this.lng,
+  });
+
+  @override
+  State<_PlacePickerSheet> createState() => _PlacePickerSheetState();
+}
+
+class _PlacePickerSheetState extends State<_PlacePickerSheet> {
+  late final TextEditingController _q;
+  List<PlaceCandidate> _saved = [];
+  List<PlaceCandidate> _remote = [];
+  bool _searching = false;
+  bool _loadingSaved = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _q = TextEditingController(text: widget.initialQuery);
+    _loadSaved();
+  }
+
+  Future<void> _loadSaved() async {
+    final places = await PlaceStore.search(_q.text);
+    if (!mounted) return;
+    setState(() {
+      _saved = places
+          .map((p) => PlaceCandidate(
+                name: p.shop,
+                address: p.address,
+                lat: p.lat,
+                lng: p.lng,
+                saved: true,
+              ))
+          .toList();
+      _loadingSaved = false;
+    });
+  }
+
+  Future<void> _searchRemote() async {
+    final q = _q.text.trim();
+    if (q.isEmpty) return;
+    setState(() => _searching = true);
+    final list = await LocationService.searchNearby(q, lat: widget.lat, lng: widget.lng);
+    if (!mounted) return;
+    setState(() {
+      _remote = list;
+      _searching = false;
+    });
+    if (list.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没有找到匹配的地点，检查网络后重试')));
+    }
+  }
+
+  @override
+  void dispose() {
+    _q.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final insets = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: insets),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.72,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  const Text('选择门店 / 地点',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _q,
+                autofocus: true,
+                decoration: InputDecoration(
+                  hintText: '输入店名搜索（已保存的会先在下面显示）',
+                  prefixIcon: const Icon(Icons.search),
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: _searching
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.travel_explore),
+                    tooltip: '搜索附近地点',
+                    onPressed: _searching ? null : _searchRemote,
+                  ),
+                ),
+                onChanged: (_) => _loadSaved(),
+                onSubmitted: (_) => _searchRemote(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '选中的店名与地址会一起保存，下次同一家店会自动带出地点；'
+                  '同一店名有多家分店时，会让你选择具体那一间。',
+                  style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+                ),
+              ),
+            ),
+            const Divider(height: 16),
+            Expanded(
+              child: _loadingSaved
+                  ? const Center(child: CircularProgressIndicator())
+                  : ListView(
+                      children: [
+                        if (_saved.isNotEmpty) ...[
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                            child: Text('已保存的地点',
+                                style: TextStyle(
+                                    fontSize: 12, color: Colors.grey)),
+                          ),
+                          for (final c in _saved)
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.place),
+                              title: Text(c.name),
+                              subtitle: Text(c.address,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis),
+                              onTap: () => Navigator.pop(context, c),
+                            ),
+                        ],
+                        if (_remote.isNotEmpty) ...[
+                          const Padding(
+                            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: Text('搜索结果',
+                                style: TextStyle(
+                                    fontSize: 12, color: Colors.grey)),
+                          ),
+                          for (final c in _remote)
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.add_location_alt),
+                              title: Text(c.name),
+                              subtitle: Text(c.address,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis),
+                              onTap: () => Navigator.pop(context, c),
+                            ),
+                        ],
+                        if (_saved.isEmpty && _remote.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Center(
+                              child: Text(
+                                '还没有地点。输入店名后点右侧搜索按钮，'
+                                '会按当前位置查找附近的门店。',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
             ),
           ],
         ),

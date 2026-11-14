@@ -10,6 +10,13 @@ class ParsedExpense {
   final String subCategory;
   final String paymentMethod;
   final String currency;
+
+  /// Shop / store name, either extracted by a template or left for the user.
+  final String shop;
+  final String address;
+  final double? lat;
+  final double? lng;
+
   const ParsedExpense({
     this.amount,
     required this.merchant,
@@ -17,6 +24,10 @@ class ParsedExpense {
     this.subCategory = '',
     this.paymentMethod = '其他',
     this.currency = 'RM',
+    this.shop = '',
+    this.address = '',
+    this.lat,
+    this.lng,
   });
 }
 
@@ -99,7 +110,7 @@ class ExpenseParser {
     String pkg = '',
   }) async {
     ParsedExpense? base;
-    final tpl = await ParseTemplateStore.findFor(pkg);
+    final tpl = await ParseTemplateStore.findFor(pkg, '$title $text');
     if (tpl != null) {
       try {
         base = _parseWithTemplate(tpl, title, text);
@@ -123,6 +134,10 @@ class ExpenseParser {
       subCategory: mc.subCategory,
       paymentMethod: base.paymentMethod,
       currency: base.currency,
+      shop: base.shop,
+      address: base.address,
+      lat: base.lat,
+      lng: base.lng,
     );
   }
 
@@ -150,6 +165,13 @@ class ExpenseParser {
     }
     if (merchant.isEmpty) merchant = _extractMerchant(title, text);
 
+    String shop = '';
+    if (t.shopPattern.trim().isNotEmpty) {
+      final m = _firstMatch(t.shopPattern, combined);
+      if (m != null) shop = _cleanMerchant(_groupOrWhole(m));
+    }
+    if (shop.isEmpty && !t.ignore) shop = merchant;
+
     final method = t.paymentMethod.trim().isNotEmpty
         ? t.paymentMethod.trim()
         : paymentMethodFrom('', combined);
@@ -165,6 +187,10 @@ class ExpenseParser {
       subCategory: t.subCategory.trim(),
       paymentMethod: method,
       currency: currency,
+      shop: shop,
+      address: t.placeAddress.trim(),
+      lat: t.placeLat,
+      lng: t.placeLng,
     );
   }
 

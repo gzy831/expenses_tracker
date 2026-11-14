@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../models/expense.dart';
+import '../services/catalog_store.dart';
+import '../services/location_service.dart';
 import '../services/parse_template_store.dart';
+import '../services/payment_method_store.dart';
 
 /// Which field the next tap assigns.
 enum AnnotateMode { amount, currency, merchant }
@@ -41,6 +44,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _merchantCtrl;
   late final TextEditingController _methodCtrl;
   late final TextEditingController _subCtrl;
+  late final TextEditingController _shopCtrl;
+  late final TextEditingController _placeCtrl;
 
   String _pkg = '';
   String _category = '';
@@ -54,6 +59,15 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   bool _manualAmount = false;
   bool _manualMerchant = false;
 
+  /// true => this rule means "忽略这类通知", false => "记为开销".
+  bool _ignore = false;
+  double? _placeLat;
+  double? _placeLng;
+
+  /// Runtime catalogs (built-in + user additions).
+  List<String> _methods = List.of(PaymentMethods.all);
+  Map<String, List<String>> _subMap = {};
+
   @override
   void initState() {
     super.initState();
@@ -65,6 +79,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _merchantCtrl = TextEditingController(text: e?.merchantPattern ?? '');
     _methodCtrl = TextEditingController(text: e?.paymentMethod ?? '');
     _subCtrl = TextEditingController(text: e?.subCategory ?? '');
+    _shopCtrl = TextEditingController(text: e?.shopPattern ?? '');
+    _placeCtrl = TextEditingController(text: e?.placeAddress ?? '');
+    _ignore = e?.ignore ?? false;
+    _placeLat = e?.placeLat;
+    _placeLng = e?.placeLng;
     _pkg = e?.package ?? widget.initialPackage ?? '';
     if (widget.existing == null && widget.initialPackage != null) {
       _pkg = widget.initialPackage!;
@@ -79,6 +98,84 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         (e?.amountSpan == null);
     _manualMerchant = (e?.merchantPattern.trim().isNotEmpty ?? false) &&
         (e?.merchantSpan == null);
+    _loadCatalogs();
+  }
+
+  Future<void> _loadCatalogs() async {
+    final methods = await PaymentMethodStore.getMethods();
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _methods = methods;
+      if (_methodCtrl.text.trim().isNotEmpty &&
+          !_methods.contains(_methodCtrl.text.trim())) {
+        _methods = [..._methods, _methodCtrl.text.trim()];
+      }
+      _subMap = subs;
+    });
+  }
+
+  Future<void> _addSubCategory(String category) async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('为「$category」新增子分类'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '子分类名称'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await CatalogStore.addSubCategory(category, name);
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _subMap = subs;
+      _subCtrl.text = name;
+    });
+  }
+
+  Future<void> _addPaymentMethod() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增付款方式'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '名称',
+            hintText: '例如 Maybank Visa 2607 / CIMB 转账',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await PaymentMethodStore.add(name);
+    final methods = await PaymentMethodStore.getMethods();
+    if (!mounted) return;
+    setState(() {
+      _methods = methods;
+      _methodCtrl.text = name;
+    });
   }
 
   @override
@@ -89,6 +186,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _merchantCtrl.dispose();
     _methodCtrl.dispose();
     _subCtrl.dispose();
+    _shopCtrl.dispose();
+    _placeCtrl.dispose();
     super.dispose();
   }
 
@@ -142,10 +241,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   void _tapToken(TemplateToken t) {
     final cur = _spanFor(_mode);
-    final sample = _sampleCtrl.text;
     if (cur != null && cur.containsToken(t)) {
       _setSpan(_mode, null);
-    } else if (cur != null && cur.isAdjacentTo(t, sample)) {
+    } else if (cur != null) {
+      // Any second tap grows the selection, even across spaces/punctuation, so
+      // a multi-word merchant such as "PASARAYA MATAHARI U5 SUBA" can be picked
+      // with two taps (first word, then last word).
       _setSpan(_mode, cur.union(t));
     } else {
       _setSpan(_mode, TextSpanRange(t.start, t.end));
@@ -176,6 +277,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         category: _category,
         subCategory: _subCtrl.text.trim(),
         currency: _currencyIso,
+        ignore: _ignore,
+        shopPattern: _shopCtrl.text.trim(),
+        placeAddress: _placeCtrl.text.trim(),
+        placeLat: _placeLat,
+        placeLng: _placeLng,
       );
 
   void _save() {
@@ -185,15 +291,27 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           .showSnackBar(const SnackBar(content: Text('请填写模板名称')));
       return;
     }
-    if (_amountCtrl.text.trim().isEmpty &&
+    if (!_ignore &&
+        _amountCtrl.text.trim().isEmpty &&
         _merchantCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('请先在示例文本上标注「金额」或「商户」')));
       return;
     }
+    _rememberSubCategory();
     Navigator.of(context).pop(_buildTemplate(
         id: widget.existing?.id ??
             DateTime.now().microsecondsSinceEpoch.toString()));
+  }
+
+  /// A sub-category typed here becomes a permanent option for this category,
+  /// so the next expense form offers it as a chip.
+  void _rememberSubCategory() {
+    final sub = _subCtrl.text.trim();
+    if (sub.isEmpty || _category.isEmpty) return;
+    if ((_subMap[_category] ?? const <String>[]).contains(sub)) return;
+    CatalogStore.addSubCategory(_category, sub);
+    _subMap[_category] = [...(_subMap[_category] ?? const <String>[]), sub];
   }
 
   // ---- UI -----------------------------------------------------------------
@@ -260,6 +378,32 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             ],
             onChanged: (v) => setState(() => _pkg = v ?? ''),
           ),
+          const SizedBox(height: 12),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment<bool>(
+                value: false,
+                icon: Icon(Icons.playlist_add_check),
+                label: Text('记为开销'),
+              ),
+              ButtonSegment<bool>(
+                value: true,
+                icon: Icon(Icons.block),
+                label: Text('忽略这类通知'),
+              ),
+            ],
+            selected: {_ignore},
+            onSelectionChanged: (v) => setState(() => _ignore = v.first),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              _ignore
+                  ? '匹配到这条规则的通知会被直接跳过，不会记账（例如验证码、促销、转账给自己）。'
+                  : '匹配到这条规则的通知会按下面提取的金额/商户记账。',
+              style: const TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+            ),
+          ),
           const SizedBox(height: 16),
           TextField(
             controller: _sampleCtrl,
@@ -284,6 +428,15 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           _modeSelector(),
           const SizedBox(height: 8),
           _tokenCanvas(tokens, sample),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '点一下选一个词；再点另一个词会把中间整段一起选上，'
+              '所以有空格的多字商户（如 PASARAYA MATAHARI U5 SUBA）也能一次选完；'
+              '点已选中的词可取消。',
+              style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+            ),
+          ),
           const SizedBox(height: 8),
           Text(
             '当前标注：金额 ${_sliceText(_amountSpan)} · 币种 ${_sliceText(_currencySpan)} · 商户 ${_sliceText(_merchantSpan)}',
@@ -311,6 +464,53 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               isDense: true,
             ),
             onChanged: (_) => _manualMerchant = true,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _shopCtrl,
+            decoration: const InputDecoration(
+              labelText: '店名正则（可选，第 1 个括号为店名）',
+              hintText: r'例如 paid\s+to\s+([A-Za-z0-9 ]+)',
+              border: OutlineInputBorder(),
+              isDense: true,
+              helperText: '用于自动填「店名」；留空则用商户名当作店名',
+              helperStyle: TextStyle(fontSize: 11),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _placeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '固定地点 / 地址（可选）',
+                    hintText: '这类通知总是记在同一个地址时填写',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                icon: const Icon(Icons.my_location),
+                tooltip: '用当前地址填充',
+                onPressed: () async {
+                  final r = await LocationService.currentWithAddress();
+                  if (!mounted) return;
+                  if (r.address.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('取地址失败，请手动填写')));
+                    return;
+                  }
+                  setState(() {
+                    _placeCtrl.text = r.address;
+                    _placeLat = r.lat;
+                    _placeLng = r.lng;
+                  });
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           Row(
@@ -358,34 +558,52 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             controller: _subCtrl,
             decoration: const InputDecoration(
               labelText: '固定子分类（可选，如 电费）',
+              hintText: '输入新的子分类名，保存后它也会出现在记录页的可选项里',
               border: OutlineInputBorder(),
               isDense: true,
             ),
           ),
-          if (_category.isNotEmpty &&
-              ExpenseCategory.subsFor(_category).isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                for (final s in ExpenseCategory.subsFor(_category))
-                  ActionChip(
-                    label: Text(s),
-                    onPressed: () => setState(() => _subCtrl.text = s),
-                  ),
-              ],
-            ),
-          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final s in (_subMap[_category] ?? const <String>[]))
+                ActionChip(
+                  label: Text(s),
+                  onPressed: () => setState(() => _subCtrl.text = s),
+                ),
+              if (_category.isNotEmpty)
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label: const Text('新增子分类'),
+                  onPressed: () => _addSubCategory(_category),
+                ),
+            ],
+          ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _methodCtrl,
-            decoration: const InputDecoration(
-              labelText: '付款方式显示名（可选）',
-              hintText: '如 Maybank / GrabPay',
-              border: OutlineInputBorder(),
+          DropdownButtonFormField<String>(
+            initialValue: _methods.contains(_methodCtrl.text.trim())
+                ? _methodCtrl.text.trim()
+                : null,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: '固定付款方式（可选）',
+              hintText: '这条通知总是用某张卡/某个账户付款时选它',
+              border: const OutlineInputBorder(),
               isDense: true,
+              suffixIcon: IconButton(
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: '新增付款方式（可加多张卡）',
+                onPressed: _addPaymentMethod,
+              ),
             ),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('不指定')),
+              for (final m in _methods)
+                DropdownMenuItem(value: m, child: Text(m)),
+            ],
+            onChanged: (v) => setState(() => _methodCtrl.text = v ?? ''),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(

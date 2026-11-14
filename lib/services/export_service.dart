@@ -16,8 +16,8 @@ class ExportService {
     final file = File('${dir.path}/expenses_$stamp.csv');
 
     final sb = StringBuffer(
-        'date,merchant,category,sub_category,amount,currency,payment_method,'
-        'location,payer,participants,split_groups,my_share,note\n');
+        'date,kind,merchant,counterparty,category,sub_category,amount,currency,'
+        'payment_method,location,payer,participants,split_groups,my_share,note\n');
     for (final e in expenses) {
       final splits = e.splits
           .map((g) =>
@@ -25,7 +25,9 @@ class ExportService {
           .join('|');
       sb.writeln(
         '${e.dateTime.toIso8601String()},'
+        '${_esc(e.kindLabel)},'
         '${_esc(e.merchant)},'
+        '${_esc(e.counterparty)},'
         '${_esc(e.category)},'
         '${_esc(e.subCategory)},'
         '${e.amount.toStringAsFixed(2)},'

@@ -1,0 +1,61 @@
+import '../db/expense_repository.dart';
+import '../models/expense.dart';
+import 'expense_parser.dart';
+import 'place_store.dart';
+import 'settings_store.dart';
+
+/// Turns one raw notification into an [Expense] and stores it.
+///
+/// Shared by the live listener, the "待确认通知" screen and the
+/// "扫描当前通知" screen so all three produce identical records.
+class CaptureImporter {
+  CaptureImporter._();
+
+  /// Returns the stored expense, or null when no amount could be extracted.
+  static Future<Expense?> import({
+    required String pkg,
+    required String title,
+    required String text,
+    int? time,
+    bool openAsNew = false,
+  }) async {
+    final parsed = await ExpenseParser.parseAsync(title, text, pkg: pkg);
+    if (parsed.amount == null) return null;
+
+    final payer = await SettingsStore.getDefaultPayer();
+    final stamp = time ?? DateTime.now().millisecondsSinceEpoch;
+
+    var address = parsed.address;
+    double? lat = parsed.lat;
+    double? lng = parsed.lng;
+    if (address.isEmpty && parsed.shop.isNotEmpty) {
+      final saved = await PlaceStore.forShop(parsed.shop);
+      if (saved.length == 1) {
+        address = saved.first.address;
+        lat = saved.first.lat;
+        lng = saved.first.lng;
+      }
+    }
+
+    final expense = Expense(
+      amount: parsed.amount!,
+      merchant: parsed.merchant,
+      shop: parsed.shop,
+      category: parsed.category,
+      subCategory: parsed.subCategory,
+      paymentMethod: parsed.paymentMethod,
+      note: title.trim().isEmpty ? text : '${title.trim()} · $text',
+      sourcePkg: pkg,
+      rawText: '$title $text'.trim(),
+      createdAt: stamp,
+      payer: payer,
+      currency: parsed.currency,
+      location: address,
+      locationLat: lat,
+      locationLng: lng,
+      currencyAmount: parsed.currency == 'RM' ? null : parsed.amount,
+    );
+    final stored = await ExpenseRepository.instance.add(expense);
+    return stored;
+  }
+}

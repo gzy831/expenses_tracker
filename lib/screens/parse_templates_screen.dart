@@ -90,6 +90,7 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
 
   String _ruleSummary(ParseTemplate t) {
     final parts = <String>[];
+    parts.add(t.ignore ? '忽略' : '记账');
     if (t.category.isNotEmpty) {
       parts.add(t.subCategory.isEmpty
           ? t.category
@@ -97,8 +98,10 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     }
     if (t.amountPattern.isNotEmpty) parts.add('金额');
     if (t.merchantPattern.isNotEmpty) parts.add('商户');
+    if (t.shopPattern.isNotEmpty) parts.add('店名');
+    if (t.placeAddress.isNotEmpty) parts.add('固定地点');
     if (t.paymentMethod.isNotEmpty) parts.add(t.paymentMethod);
-    return parts.isEmpty ? '未设置规则' : parts.join(' · ');
+    return parts.join(' · ');
   }
 
   @override
@@ -118,7 +121,8 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
                 const Text(
                   '模板用来从通知原文里抠出「金额」「币种」「商户」，并可固定分类。'
                   '做法：粘贴一条真实通知 → 点选哪些字是金额/币种/商户 → 自动生成规则。\n'
-                  '匹配顺序：先找与你勾选的 App 绑定的模板，再找通用模板，都没有才用内置规则。',
+                  '匹配顺序：忽略规则优先于记账规则；同一 App 可加多条模板（先忽略、再记账），'
+                  '都不匹配时才用内置规则。',
                   style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
                 ),
                 const SizedBox(height: 12),
@@ -133,7 +137,8 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
-                        leading: const Icon(Icons.rule),
+                        leading: Icon(t.ignore ? Icons.block : Icons.rule,
+                            color: t.ignore ? Colors.redAccent : null),
                         title: Text(t.label.isEmpty ? '未命名模板' : t.label),
                         subtitle: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,

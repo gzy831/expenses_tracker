@@ -2,10 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../db/expense_repository.dart';
 import 'expense_list_screen.dart';
+import 'income_screen.dart';
 import 'settings_screen.dart';
 import 'stats_screen.dart';
 
-/// Root scaffold with bottom navigation across the three main tabs.
+/// Root scaffold with bottom navigation across the main tabs.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -30,6 +31,7 @@ class _HomeScreenState extends State<HomeScreen> {
         index: _index,
         children: const [
           ExpenseListScreen(),
+          IncomeScreen(),
           StatsScreen(),
           SettingsScreen(),
         ],
@@ -40,6 +42,10 @@ class _HomeScreenState extends State<HomeScreen> {
         destinations: const [
           NavigationDestination(
               icon: Icon(Icons.receipt_long), label: '记录'),
+          NavigationDestination(
+              icon: Icon(Icons.savings_outlined),
+              selectedIcon: Icon(Icons.savings),
+              label: '收入'),
           NavigationDestination(
               icon: Icon(Icons.pie_chart_outline),
               selectedIcon: Icon(Icons.pie_chart),

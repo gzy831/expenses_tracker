@@ -24,6 +24,8 @@ class _CaptureAppsScreenState extends State<CaptureAppsScreen> {
   List<Map<String, String>> _all = [];
   Set<String> _selected = {};
   String _query = '';
+  /// 'all' | 'payment' | 'selected'
+  String _mode = 'all';
   bool _loading = true;
 
   @override
@@ -49,14 +51,33 @@ class _CaptureAppsScreenState extends State<CaptureAppsScreen> {
   }
 
   List<Map<String, String>> get _filtered {
-    if (_query.trim().isEmpty) return _all;
-    final q = _query.toLowerCase();
-    return _all
-        .where((a) =>
-            a['label']!.toLowerCase().contains(q) ||
-            a['package']!.toLowerCase().contains(q))
-        .toList();
+    var list = _all;
+    if (_mode == 'payment') {
+      list = list.where(_looksLikePayment).toList();
+    } else if (_mode == 'selected') {
+      list = list.where((a) => _selected.contains(a['package'])).toList();
+    }
+    final q = _query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      list = list
+          .where((a) =>
+              a['label']!.toLowerCase().contains(q) ||
+              a['package']!.toLowerCase().contains(q))
+          .toList();
+    }
+    // Selected apps float to the top, then alphabetical.
+    final sorted = List<Map<String, String>>.from(list);
+    sorted.sort((a, b) {
+      final sa = _selected.contains(a['package']) ? 0 : 1;
+      final sb = _selected.contains(b['package']) ? 0 : 1;
+      if (sa != sb) return sa - sb;
+      return (a['label'] ?? '').toLowerCase().compareTo(
+          (b['label'] ?? '').toLowerCase());
+    });
+    return sorted;
   }
+
+  int get _paymentCount => _all.where(_looksLikePayment).length;
 
   void _selectLikelyPayment() {
     final matches = _all.where(_looksLikePayment).map((e) => e['package']!).toSet();
@@ -90,6 +111,29 @@ class _CaptureAppsScreenState extends State<CaptureAppsScreen> {
                       border: OutlineInputBorder(),
                     ),
                     onChanged: (v) => setState(() => _query = v),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('全部'),
+                        selected: _mode == 'all',
+                        onSelected: (_) => setState(() => _mode = 'all'),
+                      ),
+                      ChoiceChip(
+                        label: Text('疑似付款类 ($_paymentCount)'),
+                        selected: _mode == 'payment',
+                        onSelected: (_) => setState(() => _mode = 'payment'),
+                      ),
+                      ChoiceChip(
+                        label: Text('已选 (${_selected.length})'),
+                        selected: _mode == 'selected',
+                        onSelected: (_) => setState(() => _mode = 'selected'),
+                      ),
+                    ],
                   ),
                 ),
                 Padding(

@@ -3,8 +3,10 @@ import 'package:intl/intl.dart';
 
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
+import '../services/pending_store.dart';
 import '../widgets/category_style.dart';
 import 'add_expense_screen.dart';
+import 'pending_screen.dart';
 
 class ExpenseListScreen extends StatefulWidget {
   const ExpenseListScreen({super.key});
@@ -17,7 +19,9 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
   final _repo = ExpenseRepository.instance;
   List<Expense> _expenses = [];
   double _monthTotal = 0;
+  double _monthIncome = 0;
   double _myShare = 0;
+  int _pendingCount = 0;
   bool _loading = true;
 
   @override
@@ -36,13 +40,16 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
   void _onRepoChanged() => _load();
 
   Future<void> _load() async {
-    final expenses = await _repo.getExpenses();
+    // 记录 tab shows spending + repayments; income lives in its own tab.
+    final expenses = await _repo.getLedger();
     final total = await _repo.monthTotal(DateTime.now());
+    final income = await _repo.monthIncome(DateTime.now());
+    final pending = await PendingStore.count();
     final now = DateTime.now();
     var mine = 0.0;
     for (final e in expenses) {
       final d = e.dateTime;
-      if (d.year == now.year && d.month == now.month) {
+      if (e.isExpense && d.year == now.year && d.month == now.month) {
         mine += e.myShare;
       }
     }
@@ -50,7 +57,9 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
     setState(() {
       _expenses = expenses;
       _monthTotal = total;
+      _monthIncome = income;
       _myShare = mine;
+      _pendingCount = pending;
       _loading = false;
     });
   }
@@ -62,7 +71,8 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
     if (saved == true) _load();
   }
 
-  Future<void> _confirmDelete(Expense e) async {
+  /// Returns true when the record was deleted (used by swipe-to-delete).
+  Future<bool> _confirmDelete(Expense e) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -79,7 +89,9 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
         ],
       ),
     );
-    if (ok == true) await _repo.delete(e.id!);
+    if (ok != true) return false;
+    await _repo.delete(e.id!);
+    return true;
   }
 
   @override
@@ -93,7 +105,7 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
               child: _expenses.isEmpty
                   ? ListView(
                       children: [
-                        _MonthHeader(total: _monthTotal, myShare: _myShare),
+                        _MonthHeader(total: _monthTotal, myShare: _myShare, income: _monthIncome),
                         const Padding(
                           padding: EdgeInsets.only(top: 60),
                           child: Center(
@@ -112,7 +124,26 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
                       ],
                     )
                   : ListView(children: [
-                      _MonthHeader(total: _monthTotal, myShare: _myShare),
+                      if (_pendingCount > 0)
+                        Card(
+                          margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                          color: Colors.orange.shade50,
+                          child: ListTile(
+                            leading: Icon(Icons.help_outline,
+                                color: Colors.orange.shade800),
+                            title: Text('有 $_pendingCount 条通知待确认'),
+                            subtitle: const Text('点这里选择记账或忽略'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () async {
+                              await Navigator.of(context).push(
+                                MaterialPageRoute(
+                                    builder: (_) => const PendingScreen()),
+                              );
+                              _load();
+                            },
+                          ),
+                        ),
+                      _MonthHeader(total: _monthTotal, myShare: _myShare, income: _monthIncome),
                       ..._buildGroups(_expenses),
                       const SizedBox(height: 88),
                     ]),
@@ -132,7 +163,9 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
     }
     final widgets = <Widget>[];
     groups.forEach((label, items) {
-      final dayTotal = items.fold<double>(0, (s, e) => s + e.amount);
+      final dayTotal = items
+          .where((e) => e.isExpense)
+          .fold<double>(0, (s, e) => s + e.amount);
       widgets.add(Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
         child: Row(
@@ -146,10 +179,48 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
         ),
       ));
       for (final e in items) {
-        widgets.add(_ExpenseTile(
-          expense: e,
-          onTap: () => _openAdd(e),
-          onLongPress: () => _confirmDelete(e),
+        widgets.add(Dismissible(
+          key: ValueKey<int>(e.id ?? e.createdAt),
+          direction: DismissDirection.horizontal,
+          background: Container(
+            color: Colors.blue.shade50,
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.only(left: 24),
+            child: Row(
+              children: const [
+                Icon(Icons.edit_outlined, color: Colors.blue),
+                SizedBox(width: 8),
+                Text('编辑', style: TextStyle(color: Colors.blue)),
+              ],
+            ),
+          ),
+          secondaryBackground: Container(
+            color: Colors.red.shade50,
+            alignment: Alignment.centerRight,
+            padding: const EdgeInsets.only(right: 24),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: const [
+                Text('删除', style: TextStyle(color: Colors.red)),
+                SizedBox(width: 8),
+                Icon(Icons.delete_outline, color: Colors.red),
+              ],
+            ),
+          ),
+          confirmDismiss: (direction) async {
+            // Right-to-left swipe asks before deleting; left-to-right opens
+            // the edit form and never removes the row.
+            if (direction == DismissDirection.startToEnd) {
+              await _openAdd(e);
+              return false;
+            }
+            return await _confirmDelete(e);
+          },
+          child: _ExpenseTile(
+            expense: e,
+            onTap: () => _openAdd(e),
+            onLongPress: () => _confirmDelete(e),
+          ),
         ));
       }
     });
@@ -165,12 +236,15 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
 class _MonthHeader extends StatelessWidget {
   final double total;
   final double myShare;
-  const _MonthHeader({required this.total, required this.myShare});
+  final double income;
+  const _MonthHeader(
+      {required this.total, required this.myShare, required this.income});
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final scheme = Theme.of(context).colorScheme;
+    final net = income - total;
     return Container(
       margin: const EdgeInsets.all(16),
       padding: const EdgeInsets.all(20),
@@ -195,6 +269,14 @@ class _MonthHeader extends StatelessWidget {
                 fontSize: 30,
                 fontWeight: FontWeight.bold),
           ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              _pill(scheme, '收入 RM ${income.toStringAsFixed(2)}'),
+              const SizedBox(width: 8),
+              _pill(scheme, '净现金流 ${net < 0 ? '-' : ''}RM ${net.abs().toStringAsFixed(2)}'),
+            ],
+          ),
           if ((total - myShare).abs() > 0.01) ...[
             const SizedBox(height: 6),
             Text(
@@ -207,6 +289,18 @@ class _MonthHeader extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _pill(ColorScheme scheme, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: scheme.onPrimary.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(text,
+          style: TextStyle(color: scheme.onPrimary, fontSize: 11)),
     );
   }
 }
@@ -237,9 +331,21 @@ class _ExpenseTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = categoryColor(expense.category);
+    final isTransfer = expense.isTransfer;
+    final color = isTransfer
+        ? Theme.of(context).colorScheme.tertiary
+        : categoryColor(expense.category);
     final time = DateFormat('HH:mm').format(expense.dateTime);
-    final parts = <String>[expense.categoryLabel, time];
+    final parts = <String>[
+      if (isTransfer)
+        '还款 → ${expense.counterparty.isEmpty ? '未填收款方' : expense.counterparty}'
+      else
+        expense.categoryLabel,
+      time,
+    ];
+    if (expense.shop.isNotEmpty && expense.shop != expense.merchant) {
+      parts.insert(0, expense.shop);
+    }
     if (expense.paymentMethod != '其他' && expense.paymentMethod.isNotEmpty) {
       parts.add(expense.paymentMethod);
     }
@@ -275,6 +381,17 @@ class _ExpenseTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(firstLine, maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (expense.shop.isNotEmpty && expense.location.isEmpty)
+            Row(
+              children: [
+                Icon(Icons.error_outline,
+                    size: 12, color: Colors.orange.shade700),
+                const SizedBox(width: 4),
+                Text('待选地点',
+                    style: TextStyle(
+                        fontSize: 11, color: Colors.orange.shade700)),
+              ],
+            ),
           if (second.isNotEmpty)
             Text(second,
                 maxLines: 1,
@@ -285,8 +402,14 @@ class _ExpenseTile extends StatelessWidget {
         ],
       ),
       isThreeLine: second.isNotEmpty,
-      trailing: Text(amountText,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+      trailing: Text(
+          isTransfer ? '- $amountText' : amountText,
+          style: TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 15,
+              color: isTransfer
+                  ? Theme.of(context).colorScheme.tertiary
+                  : null)),
       onTap: onTap,
       onLongPress: onLongPress,
     );
