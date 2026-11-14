@@ -52,3 +52,7 @@ app.*.map.json
 /android/.gradle/
 /android/local.properties
 /android/key.properties
+
+# release signing material — never commit
+keys/
+android/key.properties
