@@ -64,7 +64,7 @@ class _IncomeScreenState extends State<IncomeScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('删除这条收入？'),
         content: Text(
-            '${e.merchant.isEmpty ? '' : '${e.merchant} '}RM ${e.amount.toStringAsFixed(2)}'),
+            '${e.displayName.isEmpty ? '' : '${e.displayName} '}RM ${e.amount.toStringAsFixed(2)}'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),

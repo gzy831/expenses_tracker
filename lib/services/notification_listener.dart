@@ -108,7 +108,11 @@ class NotificationListenerBridge {
 
         // 1. An explicit ignore rule for this app wins over everything.
         final decision = await ParseTemplateStore.decide(pkg, title, text);
-        if (decision != null && decision.ignore) return;
+        if (decision != null &&
+            (decision.ignore ||
+                decision.hitsIgnoreKeyword(title, text))) {
+          return;
+        }
 
         // 2. Global "not an expense" keywords (OTP, promo...) are skipped
         //    unless a template explicitly says otherwise.

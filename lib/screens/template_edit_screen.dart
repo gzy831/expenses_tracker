@@ -4,7 +4,9 @@ import '../models/expense.dart';
 import '../services/catalog_store.dart';
 import '../services/location_service.dart';
 import '../services/parse_template_store.dart';
+import '../services/payment_accounts.dart';
 import '../services/payment_method_store.dart';
+import '../services/shop_rules.dart';
 
 /// Which field the next tap assigns.
 enum AnnotateMode { amount, currency, merchant }
@@ -46,6 +48,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _subCtrl;
   late final TextEditingController _shopCtrl;
   late final TextEditingController _placeCtrl;
+  late final TextEditingController _shopTriggerCtrl;
+  late final TextEditingController _shopValueCtrl;
+  late final TextEditingController _stopCtrl;
+  late final TextEditingController _payTriggerCtrl;
+  late final TextEditingController _ignoreBodyCtrl;
+  late final TextEditingController _ignoreTitleCtrl;
+
+  ShopRuleMode _shopMode = ShopRuleMode.anchor;
+  bool _shopAfter = true;
+  String _payAccountId = '';
+  List<PaymentAccount> _accounts = [];
 
   String _pkg = '';
   String _category = '';
@@ -81,6 +94,22 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _subCtrl = TextEditingController(text: e?.subCategory ?? '');
     _shopCtrl = TextEditingController(text: e?.shopPattern ?? '');
     _placeCtrl = TextEditingController(text: e?.placeAddress ?? '');
+    final shopRule = (e?.shopRules.isNotEmpty ?? false) ? e!.shopRules.first : null;
+    final payRule = (e?.paymentRules.isNotEmpty ?? false) ? e!.paymentRules.first : null;
+    _shopMode = shopRule?.mode ?? ShopRuleMode.anchor;
+    _shopAfter = shopRule?.after ?? true;
+    _shopTriggerCtrl =
+        TextEditingController(text: shopRule?.triggers.join(', ') ?? '');
+    _shopValueCtrl = TextEditingController(text: shopRule?.value ?? '');
+    _stopCtrl = TextEditingController(
+        text: (shopRule?.stopWords ?? const ['with', 'on', 'using', 'via'])
+            .join(', '));
+    _payTriggerCtrl = TextEditingController(text: payRule?.trigger ?? '');
+    _payAccountId = payRule?.accountId ?? '';
+    _ignoreBodyCtrl =
+        TextEditingController(text: (e?.ignoreBodyKeywords ?? const []).join(', '));
+    _ignoreTitleCtrl = TextEditingController(
+        text: (e?.ignoreTitleKeywords ?? const []).join(', '));
     _ignore = e?.ignore ?? false;
     _placeLat = e?.placeLat;
     _placeLng = e?.placeLng;
@@ -104,8 +133,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   Future<void> _loadCatalogs() async {
     final methods = await PaymentMethodStore.getMethods();
     final subs = await CatalogStore.getSubCategories();
+    final accounts = await PaymentAccountStore.getAll();
     if (!mounted) return;
     setState(() {
+      _accounts = accounts;
       _methods = methods;
       if (_methodCtrl.text.trim().isNotEmpty &&
           !_methods.contains(_methodCtrl.text.trim())) {
@@ -188,6 +219,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _subCtrl.dispose();
     _shopCtrl.dispose();
     _placeCtrl.dispose();
+    _shopTriggerCtrl.dispose();
+    _shopValueCtrl.dispose();
+    _stopCtrl.dispose();
+    _payTriggerCtrl.dispose();
+    _ignoreBodyCtrl.dispose();
+    _ignoreTitleCtrl.dispose();
     super.dispose();
   }
 
@@ -265,7 +302,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   ParseTemplate _buildTemplate({required String id}) => ParseTemplate(
         id: id,
-        label: _labelCtrl.text.trim(),
+        label: _labelCtrl.text.trim().isNotEmpty
+            ? _labelCtrl.text.trim()
+            : _appLabel(),
         package: _pkg,
         sampleText: _sampleCtrl.text,
         amountSpan: _amountSpan,
@@ -279,23 +318,116 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         currency: _currencyIso,
         ignore: _ignore,
         shopPattern: _shopCtrl.text.trim(),
+        shopRules: _shopRule(),
+        paymentRules: _paymentRule(),
+        ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
+        ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
         placeAddress: _placeCtrl.text.trim(),
         placeLat: _placeLat,
         placeLng: _placeLng,
       );
 
-  void _save() {
-    final label = _labelCtrl.text.trim();
-    if (label.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('请填写模板名称')));
-      return;
+  String _appLabel() {
+    if (_pkg.isEmpty) return '通用模板';
+    for (final a in widget.apps) {
+      if (a['package'] == _pkg) return a['label'] ?? _pkg;
     }
+    return _pkg;
+  }
+
+  static List<String> _splitCsv(String raw) => raw
+      .split(RegExp(r'[,，]'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
+
+  List<ShopRule> _shopRule() {
+    final triggers = _splitCsv(_shopTriggerCtrl.text);
+    if (triggers.isEmpty) return const [];
+    return [
+      ShopRule(
+        mode: _shopMode,
+        triggers: triggers,
+        value: _shopValueCtrl.text.trim(),
+        stopWords: _splitCsv(_stopCtrl.text),
+        after: _shopAfter,
+      ),
+    ];
+  }
+
+  List<PaymentRule> _paymentRule() {
+    final trigger = _payTriggerCtrl.text.trim();
+    if (trigger.isEmpty || _payAccountId.isEmpty) return const [];
+    return [PaymentRule(trigger: trigger, accountId: _payAccountId)];
+  }
+
+  Future<void> _addAccount() async {
+    final labelCtrl = TextEditingController();
+    final last4Ctrl = TextEditingController();
+    var category = PaymentCategories.creditCard;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('新增付款账户'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: category,
+                decoration: const InputDecoration(labelText: '类别'),
+                items: PaymentCategories.all
+                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                    .toList(),
+                onChanged: (v) => setLocal(() => category = v ?? category),
+              ),
+              TextField(
+                controller: labelCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                    labelText: '名称', hintText: '例如 Maybank AMEX'),
+              ),
+              TextField(
+                controller: last4Ctrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: '尾号（可选）', hintText: '5730'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('添加')),
+          ],
+        ),
+      ),
+    );
+    if (saved != true || labelCtrl.text.trim().isEmpty) return;
+    final acct = await PaymentAccountStore.add(
+      label: labelCtrl.text.trim(),
+      last4: last4Ctrl.text.trim(),
+      category: category,
+    );
+    if (!mounted) return;
+    setState(() {
+      _accounts = [..._accounts, acct];
+      _payAccountId = acct.id;
+    });
+  }
+
+  void _save() {
+    final hasIgnoreKeyword =
+        _splitCsv(_ignoreBodyCtrl.text).isNotEmpty ||
+            _splitCsv(_ignoreTitleCtrl.text).isNotEmpty;
     if (!_ignore &&
-        _amountCtrl.text.trim().isEmpty &&
-        _merchantCtrl.text.trim().isEmpty) {
+        !hasIgnoreKeyword &&
+        _amountCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('请先在示例文本上标注「金额」或「商户」')));
+          content: Text('请先在示例文本上点选「金额」，或填写忽略关键词')));
       return;
     }
     _rememberSubCategory();
@@ -331,16 +463,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             '粘贴一条真实的付款通知原文，然后在下面点选哪些字是「金额」「币种」「商户」，'
             'App 会自动生成正则模板。',
             style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _labelCtrl,
-            decoration: const InputDecoration(
-              labelText: '模板名称',
-              hintText: '如 myTNB 电费通知',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
@@ -439,7 +561,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            '当前标注：金额 ${_sliceText(_amountSpan)} · 币种 ${_sliceText(_currencySpan)} · 商户 ${_sliceText(_merchantSpan)}',
+            '当前标注：金额 ${_sliceText(_amountSpan)} · 币种 ${_sliceText(_currencySpan)}',
             style: const TextStyle(fontSize: 12, color: Colors.black54),
           ),
           const SizedBox(height: 20),
@@ -454,16 +576,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               isDense: true,
             ),
             onChanged: (_) => _manualAmount = true,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _merchantCtrl,
-            decoration: const InputDecoration(
-              labelText: '商户正则（第 1 个括号为商户）',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
-            onChanged: (_) => _manualMerchant = true,
           ),
           const SizedBox(height: 12),
           TextField(
@@ -605,6 +717,172 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             ],
             onChanged: (v) => setState(() => _methodCtrl.text = v ?? ''),
           ),
+          const SizedBox(height: 20),
+          const Text('店名规则',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          const Text(
+            '三种玩法：① 锚点提取——出现「at」这类词后，取到下一个停止词为止；'
+            '② 固定值——出现某个词就把店名写成你设定的名字；'
+            '③ 关键词本身——命中的词直接当店名。优先级：固定值 > 关键词本身 > 锚点。',
+            style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<ShopRuleMode>(
+            initialValue: _shopMode,
+            decoration: const InputDecoration(
+              labelText: '店名规则模式',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            items: const [
+              DropdownMenuItem(
+                  value: ShopRuleMode.anchor,
+                  child: Text('锚点提取（取关键词后面/前面的内容）')),
+              DropdownMenuItem(
+                  value: ShopRuleMode.literal,
+                  child: Text('固定值（命中 → 写成指定店名）')),
+              DropdownMenuItem(
+                  value: ShopRuleMode.self,
+                  child: Text('关键词本身（命中 → 用命中的原文）')),
+            ],
+            onChanged: (v) => setState(() => _shopMode = v ?? _shopMode),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _shopTriggerCtrl,
+            decoration: InputDecoration(
+              labelText: _shopMode == ShopRuleMode.anchor ? '锚点词' : '触发词（可多个，逗号分隔）',
+              hintText: _shopMode == ShopRuleMode.anchor
+                  ? '例如 at'
+                  : '例如 TRIP.COM, TRIP COM',
+              helperText: _shopMode == ShopRuleMode.anchor
+                  ? '命中后按下面的方向和停止词截取'
+                  : '只要正文出现其中之一就算命中',
+              helperStyle: const TextStyle(fontSize: 11),
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          if (_shopMode == ShopRuleMode.anchor) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<bool>(
+                    initialValue: _shopAfter,
+                    decoration: const InputDecoration(
+                      labelText: '从锚点往哪边取',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: true, child: Text('取后面的内容')),
+                      DropdownMenuItem(value: false, child: Text('取前面的内容')),
+                    ],
+                    onChanged: (v) => setState(() => _shopAfter = v ?? true),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _stopCtrl,
+              decoration: const InputDecoration(
+                labelText: '停止词（逗号分隔）',
+                hintText: 'with, on, using, via, -',
+                helperText: '遇到这些词就截止；都不出现时最多取 40 个字符，'
+                    '并自动丢掉尾部的纯大写 + 数字串（如 KLN 00000 000）',
+                helperStyle: TextStyle(fontSize: 11),
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+          if (_shopMode == ShopRuleMode.literal) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _shopValueCtrl,
+              decoration: const InputDecoration(
+                labelText: '命中的店名写成',
+                hintText: '例如 trip 旅行社',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+          const SizedBox(height: 20),
+          const Text('付款方式规则',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          const Text(
+            '在正文里出现某段文字时，记到某个具体账户（如 Maybank AMEX ····5730）。'
+            '账户按「信用卡 / 银行卡 / 电子钱包…」分类管理，可加多张卡。',
+            style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _payTriggerCtrl,
+            decoration: const InputDecoration(
+              labelText: '命中文字（可选）',
+              hintText: '例如 Maybankard 2 Amex Gold / ending 5730',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _payAccountId.isEmpty ? null : _payAccountId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: '记到哪个账户',
+              border: const OutlineInputBorder(),
+              isDense: true,
+              suffixIcon: IconButton(
+                icon: const Icon(Icons.add_circle_outline),
+                tooltip: '新增付款账户',
+                onPressed: _addAccount,
+              ),
+            ),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('不指定')),
+              for (final a in _accounts)
+                DropdownMenuItem(
+                  value: a.id,
+                  child: Text('${a.category} · ${a.display}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) => setState(() => _payAccountId = v ?? ''),
+          ),
+          const SizedBox(height: 20),
+          const Text('忽略规则',
+              style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          const Text(
+            '命中即整条通知丢弃，不记账。只保留最简单的两种：看正文关键词、看标题关键词。',
+            style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _ignoreBodyCtrl,
+            decoration: const InputDecoration(
+              labelText: '正文含这些词就忽略（逗号分隔）',
+              hintText: '例如 OTP, verification, cashback',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ignoreTitleCtrl,
+            decoration: const InputDecoration(
+              labelText: '标题含这些词就忽略（逗号分隔）',
+              hintText: '例如 Promotion',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
           const SizedBox(height: 24),
           FilledButton.icon(
             onPressed: _save,
@@ -640,7 +918,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       children: [
         chip(AnnotateMode.amount, '标注金额', Colors.green),
         chip(AnnotateMode.currency, '标注币种', Colors.blue),
-        chip(AnnotateMode.merchant, '标注商户', Colors.orange),
       ],
     );
   }

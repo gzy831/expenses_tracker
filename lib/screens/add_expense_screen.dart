@@ -215,9 +215,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Future<void> _autoCategorize() async {
-    final merchant = _merchantCtrl.text.trim();
+    final merchant = _showPlaceSections
+        ? _shopCtrl.text.trim()
+        : _merchantCtrl.text.trim();
     if (merchant.isEmpty) {
-      _toast('请先输入商户名称');
+      _toast(_showPlaceSections ? '请先输入店名' : '请先输入名称');
       return;
     }
     final mc = await MerchantClassifier.classifyFull(merchant);
@@ -618,10 +620,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final participantsToStore =
         _isExpenseKind ? List.of(_participants) : <String>[];
 
+    final merchantToStore = _showPlaceSections
+        ? _shopCtrl.text.trim()
+        : _merchantCtrl.text.trim();
+
     if (_isEdit) {
       final e = widget.expense!;
       e.amount = amountInRM;
-      e.merchant = _merchantCtrl.text.trim();
+      e.merchant = merchantToStore;
       e.shop = _showPlaceSections ? _shopCtrl.text.trim() : '';
       e.category = categoryToStore;
       e.subCategory = subToStore;
@@ -644,7 +650,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     } else {
       await repo.add(Expense(
         amount: amountInRM,
-        merchant: _merchantCtrl.text.trim(),
+        merchant: merchantToStore,
         shop: _showPlaceSections ? _shopCtrl.text.trim() : '',
         category: categoryToStore,
         subCategory: subToStore,
@@ -784,13 +790,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 },
               ),
             ],
+            if (!_showPlaceSections) ...[
             const SizedBox(height: 16),
             TextFormField(
               controller: _merchantCtrl,
               decoration: InputDecoration(
-                labelText: _isIncome
-                    ? '收入来源'
-                    : (_isTransfer ? '还款备注（可选）' : '商户 / 用途'),
+                labelText: _isIncome ? '收入来源' : '还款备注（可选）',
                 prefixIcon: Icon(_isIncome
                     ? Icons.savings
                     : (_isTransfer ? Icons.swap_horiz : Icons.storefront)),
@@ -798,15 +803,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 suffixIcon: const Icon(Icons.auto_fix_high, size: 20),
                 helperText: _isIncome
                     ? '谁给的钱/来源，例如 Gaji、客户付款'
-                    : (_isTransfer
-                        ? '例如 8 月晚餐 AA 还款'
-                        : '「商户/用途」是这笔钱花在谁身上或用来做什么（如 Grab、电费）；'
-                            '分类请用下面的「分类」；「店名」才是具体门店，用于记地点'),
+                    : '例如 8 月晚餐 AA 还款',
                 helperStyle: const TextStyle(fontSize: 11),
                 helperMaxLines: 3,
               ),
               onTapOutside: (_) => FocusScope.of(context).unfocus(),
             ),
+            ],
             if (_showPlaceSections) ...[
             const SizedBox(height: 12),
             Row(

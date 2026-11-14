@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../services/notification_listener.dart';
 import '../services/parse_template_store.dart';
+import '../services/payment_accounts.dart';
 import '../services/settings_store.dart';
+import '../services/shop_rules.dart';
 import 'template_edit_screen.dart';
 
-/// Manage user-defined templates that extract amount / merchant / category
-/// from notifications of specific apps.
+/// Manage notification templates, grouped by the monitored app they belong to.
+///
+/// v3.9: templates no longer carry a name — the app is the grouping key, and a
+/// single app may hold several rules. Swipe right to edit, swipe left to delete.
 class ParseTemplatesScreen extends StatefulWidget {
   const ParseTemplatesScreen({super.key});
 
@@ -17,6 +21,8 @@ class ParseTemplatesScreen extends StatefulWidget {
 class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
   List<ParseTemplate> _templates = [];
   List<Map<String, String>> _apps = [];
+  List<PaymentAccount> _accounts = [];
+  String _selected = '';
   bool _loading = true;
 
   @override
@@ -29,12 +35,16 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     final all = await NotificationListenerBridge.listLauncherApps();
     final selected = (await SettingsStore.getSupportedPackages()).toSet();
     final templates = await ParseTemplateStore.getAll();
+    final accounts = await PaymentAccountStore.getAll();
     if (!mounted) return;
     setState(() {
-      // Only apps the user actually captures are offered as template targets.
       _apps = all.where((a) => selected.contains(a['package'])).toList();
       _templates = templates;
+      _accounts = accounts;
       _loading = false;
+      if (_selected.isEmpty && _templates.isNotEmpty) {
+        _selected = _templates.first.package;
+      }
     });
   }
 
@@ -42,19 +52,37 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     for (final a in _apps) {
       if (a['package'] == pkg) return a['label'] ?? pkg;
     }
-    return pkg;
+    return pkg.isEmpty ? '通用（任意 App）' : pkg;
   }
+
+  List<String> get _packageTabs {
+    final pkgs = <String>{};
+    for (final a in _apps) {
+      pkgs.add(a['package'] ?? '');
+    }
+    for (final t in _templates) {
+      pkgs.add(t.package.trim());
+    }
+    return pkgs.where((p) => p.isNotEmpty).toList();
+  }
+
+  List<ParseTemplate> get _visible => _templates
+      .where((t) => t.package.trim() == _selected)
+      .toList();
 
   Future<void> _persist(List<ParseTemplate> next) async {
     await ParseTemplateStore.saveAll(next);
     if (mounted) setState(() => _templates = next);
   }
 
-  Future<void> _edit({ParseTemplate? existing}) async {
+  Future<void> _edit({ParseTemplate? existing, String? pkg}) async {
     final result = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
-        builder: (_) =>
-            TemplateEditScreen(existing: existing, apps: _apps),
+        builder: (_) => TemplateEditScreen(
+          existing: existing,
+          apps: _apps,
+          initialPackage: pkg,
+        ),
       ),
     );
     if (result == null) return;
@@ -66,14 +94,15 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
       next.add(result);
     }
     await _persist(next);
+    await _load();
   }
 
   Future<void> _delete(ParseTemplate t) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除模板'),
-        content: Text('确定删除「${t.label}」吗？'),
+        title: const Text('删除规则'),
+        content: Text('确定删除这条「${_summary(t)}」规则吗？'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -88,20 +117,48 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     await _persist(_templates.where((e) => e.id != t.id).toList());
   }
 
-  String _ruleSummary(ParseTemplate t) {
+  /// Short human summary of what the rule does, used as the card title.
+  String _summary(ParseTemplate t) {
     final parts = <String>[];
-    parts.add(t.ignore ? '忽略' : '记账');
+    if (t.ignore || t.ignoreBodyKeywords.isNotEmpty ||
+        t.ignoreTitleKeywords.isNotEmpty) {
+      parts.add('忽略');
+    }
+    if (t.shopRules.isNotEmpty) {
+      final r = t.shopRules.first;
+      final trigger = r.triggers.first;
+      switch (r.mode) {
+        case ShopRuleMode.literal:
+          parts.add('「$trigger」→ ${r.value.isEmpty ? trigger : r.value}');
+        case ShopRuleMode.self:
+          parts.add('「$trigger」直接当店名');
+        case ShopRuleMode.anchor:
+          parts.add('${r.after ? '「$trigger」之后' : '「$trigger」之前'}取店名');
+      }
+    }
+    if (t.paymentRules.isNotEmpty) {
+      final acc = _accounts
+          .where((a) => a.id == t.paymentRules.first.accountId)
+          .toList();
+      if (acc.isNotEmpty) parts.add('付款 ${acc.first.display}');
+    }
     if (t.category.isNotEmpty) {
       parts.add(t.subCategory.isEmpty
           ? t.category
           : '${t.category}·${t.subCategory}');
     }
-    if (t.amountPattern.isNotEmpty) parts.add('金额');
-    if (t.merchantPattern.isNotEmpty) parts.add('商户');
-    if (t.shopPattern.isNotEmpty) parts.add('店名');
-    if (t.placeAddress.isNotEmpty) parts.add('固定地点');
-    if (t.paymentMethod.isNotEmpty) parts.add(t.paymentMethod);
+    if (parts.isEmpty) parts.add(t.amountPattern.isEmpty ? '无规则' : '仅提取金额');
     return parts.join(' · ');
+  }
+
+  String _detail(ParseTemplate t) {
+    final bits = <String>[];
+    if (t.ignoredKeywordsSummary.isNotEmpty) {
+      bits.add('忽略词：${t.ignoredKeywordsSummary}');
+    }
+    if (t.paymentRules.isNotEmpty) bits.add('付款触发：${t.paymentRules.first.trigger}');
+    if (t.amountPattern.isNotEmpty) bits.add('金额规则已配置');
+    return bits.join('｜');
   }
 
   @override
@@ -109,9 +166,9 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('解析模板')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(),
+        onPressed: () => _edit(pkg: _selected),
         icon: const Icon(Icons.add),
-        label: const Text('新增模板'),
+        label: const Text('新增规则'),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -119,67 +176,105 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
               children: [
                 const Text(
-                  '模板用来从通知原文里抠出「金额」「币种」「商户」，并可固定分类。'
-                  '做法：粘贴一条真实通知 → 点选哪些字是金额/币种/商户 → 自动生成规则。\n'
-                  '匹配顺序：忽略规则优先于记账规则；同一 App 可加多条模板（先忽略、再记账），'
-                  '都不匹配时才用内置规则。',
+                  '规则按「被监控的 App」分组：同一个 App 可以有多条规则，'
+                  '命中哪条就按哪条处理。右滑编辑、左滑删除。',
                   style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
                 ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final pkg in _packageTabs)
+                      ChoiceChip(
+                        label: Text(_labelFor(pkg)),
+                        selected: _selected == pkg,
+                        onSelected: (_) => setState(() => _selected = pkg),
+                      ),
+                  ],
+                ),
                 const SizedBox(height: 12),
-                if (_templates.isEmpty)
+                if (_selected.isEmpty)
                   const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text('还没有模板，点右下角「新增模板」',
+                    padding: EdgeInsets.all(16),
+                    child: Text('先在上面选择一个 App，再为它添加规则',
                         style: TextStyle(color: Colors.grey)),
                   )
+                else if (_visible.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      '「${_labelFor(_selected)}」还没有规则，点右下角新增',
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  )
                 else
-                  for (final t in _templates)
-                    Card(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: Icon(t.ignore ? Icons.block : Icons.rule,
-                            color: t.ignore ? Colors.redAccent : null),
-                        title: Text(t.label.isEmpty ? '未命名模板' : t.label),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              t.isGeneric
-                                  ? '通用（任意 App）'
-                                  : 'App：${_labelFor(t.package)}',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            Text(_ruleSummary(t),
-                                style: const TextStyle(fontSize: 11),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
-                            if (t.amountPattern.isNotEmpty)
-                              Text('金额正则：${t.amountPattern}',
-                                  style: const TextStyle(fontSize: 11),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis),
-                            if (t.merchantPattern.isNotEmpty)
-                              Text('商户正则：${t.merchantPattern}',
-                                  style: const TextStyle(fontSize: 11),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis),
-                          ],
+                  for (final t in _visible)
+                    Dismissible(
+                      key: ValueKey(t.id),
+                      background: Container(
+                        alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.only(left: 20),
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.blue,
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        isThreeLine: true,
-                        trailing: Row(
+                        child: const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            IconButton(
-                              icon: const Icon(Icons.edit_outlined),
-                              onPressed: () => _edit(existing: t),
-                              tooltip: '编辑',
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              onPressed: () => _delete(t),
-                              tooltip: '删除',
-                            ),
+                            Icon(Icons.edit, color: Colors.white),
+                            SizedBox(width: 6),
+                            Text('编辑', style: TextStyle(color: Colors.white)),
                           ],
+                        ),
+                      ),
+                      secondaryBackground: Container(
+                        alignment: Alignment.centerRight,
+                        padding: const EdgeInsets.only(right: 20),
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.redAccent,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('删除', style: TextStyle(color: Colors.white)),
+                            SizedBox(width: 6),
+                            Icon(Icons.delete_outline, color: Colors.white),
+                          ],
+                        ),
+                      ),
+                      confirmDismiss: (direction) async {
+                        if (direction == DismissDirection.startToEnd) {
+                          await _edit(existing: t);
+                        } else {
+                          await _delete(t);
+                        }
+                        return false;
+                      },
+                      child: Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          leading: Icon(
+                            (t.ignore || t.ignoredKeywordsSummary.isNotEmpty)
+                                ? Icons.block
+                                : Icons.rule,
+                            color: (t.ignore ||
+                                    t.ignoredKeywordsSummary.isNotEmpty)
+                                ? Colors.redAccent
+                                : null,
+                          ),
+                          title: Text(_summary(t),
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
+                          subtitle: _detail(t).isEmpty
+                              ? null
+                              : Text(_detail(t),
+                                  style: const TextStyle(fontSize: 11),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis),
+                          onTap: () => _edit(existing: t),
                         ),
                       ),
                     ),

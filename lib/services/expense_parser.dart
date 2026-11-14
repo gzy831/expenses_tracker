@@ -1,6 +1,8 @@
 import '../models/expense.dart';
 import 'merchant_classifier.dart';
+import 'payment_accounts.dart';
 import 'parse_template_store.dart';
+import 'shop_rules.dart';
 
 /// Result of parsing a captured payment notification.
 class ParsedExpense {
@@ -110,10 +112,28 @@ class ExpenseParser {
     String pkg = '',
   }) async {
     ParsedExpense? base;
-    final tpl = await ParseTemplateStore.findFor(pkg, '$title $text');
+    final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
     if (tpl != null) {
       try {
         base = _parseWithTemplate(tpl, title, text);
+        if (tpl.paymentRules.isNotEmpty) {
+          final acct =
+              await PaymentAccountStore.resolve(tpl.paymentRules, '$title $text');
+          if (acct.isNotEmpty) {
+            base = ParsedExpense(
+              amount: base.amount,
+              merchant: base.merchant,
+              category: base.category,
+              subCategory: base.subCategory,
+              paymentMethod: acct,
+              currency: base.currency,
+              shop: base.shop,
+              address: base.address,
+              lat: base.lat,
+              lng: base.lng,
+            );
+          }
+        }
       } catch (_) {
         base = null; // bad user regex -> fall back to generic rules
       }
@@ -166,11 +186,15 @@ class ExpenseParser {
     if (merchant.isEmpty) merchant = _extractMerchant(title, text);
 
     String shop = '';
-    if (t.shopPattern.trim().isNotEmpty) {
+    if (t.shopRules.isNotEmpty) {
+      shop = ShopRuleEngine.resolve(t.shopRules, combined);
+    }
+    if (shop.isEmpty && t.shopPattern.trim().isNotEmpty) {
       final m = _firstMatch(t.shopPattern, combined);
       if (m != null) shop = _cleanMerchant(_groupOrWhole(m));
     }
     if (shop.isEmpty && !t.ignore) shop = merchant;
+    if (shop.isNotEmpty) merchant = shop;
 
     final method = t.paymentMethod.trim().isNotEmpty
         ? t.paymentMethod.trim()

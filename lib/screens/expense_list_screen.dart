@@ -78,7 +78,7 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('删除这条记录？'),
         content: Text(
-            '${e.merchant.isEmpty ? '' : '${e.merchant} '}RM ${e.amount.toStringAsFixed(2)}'),
+            '${e.displayName.isEmpty ? '' : '${e.displayName} '}RM ${e.amount.toStringAsFixed(2)}'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -365,7 +365,7 @@ class _ExpenseTile extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-                expense.merchant.isEmpty ? '未命名商户' : expense.merchant,
+                expense.displayName.isEmpty ? '未命名' : expense.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis),
           ),

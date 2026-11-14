@@ -66,6 +66,13 @@ class RecordKind {
 /// made in a foreign currency, [currencyAmount] keeps the original amount and
 /// [fxRate] the manual rate used to convert it into RM.
 class Expense {
+  /// v3.9: the record is named by the shop; `merchant` is kept only so old
+  /// rows and exports still read sensibly.
+  String get displayName {
+    if (shop.trim().isNotEmpty) return shop.trim();
+    return merchant.trim();
+  }
+
   int? id;
   double amount; // always in RM (or base currency) for aggregation
   String merchant;
