@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/expense.dart';
+import 'payment_accounts.dart';
+import 'shop_rules.dart';
 
 /// A single word-like fragment of a notification sample, with its character
 /// offsets in the original string. Used by the annotator UI and by the pattern
@@ -103,6 +105,34 @@ class ParseTemplate {
   /// Optional fixed currency when the sample shows e.g. "RM".
   final String currency;
 
+  /// When true this rule means "do not record this notification".
+  /// Matching `ignore` rules are evaluated before any `add` rule.
+  final bool ignore;
+
+  /// Regex used to pull the shop / store name out of the notification.
+  final String shopPattern;
+
+  /// v3.9 shop-name rules (anchor / literal / self), applied in place of the
+  /// legacy [shopPattern] when present.
+  final List<ShopRule> shopRules;
+
+  /// v3.9 payment rules: notification fragment -> payment account.
+  final List<PaymentRule> paymentRules;
+
+  /// Keywords that make this notification be ignored: matched against the
+  /// body text only.
+  final List<String> ignoreBodyKeywords;
+
+  /// Keywords matched against the notification title only.
+  final List<String> ignoreTitleKeywords;
+
+  /// Fixed address the template should attach (e.g. "TNB 缴费" has no shop but
+  /// the user always pays from home). Empty => ask / use the saved place of the
+  /// extracted shop.
+  final String placeAddress;
+  final double? placeLat;
+  final double? placeLng;
+
   const ParseTemplate({
     required this.id,
     required this.label,
@@ -117,9 +147,68 @@ class ParseTemplate {
     this.category = '',
     this.subCategory = '',
     this.currency = '',
+    this.ignore = false,
+    this.shopPattern = '',
+    this.shopRules = const [],
+    this.paymentRules = const [],
+    this.ignoreBodyKeywords = const [],
+    this.ignoreTitleKeywords = const [],
+    this.placeAddress = '',
+    this.placeLat,
+    this.placeLng,
   });
 
   bool get isGeneric => package.trim().isEmpty;
+
+  /// True when this template has no extraction rule at all (matches anything
+  /// posted by its target app).
+  bool get isWildcard =>
+      amountPattern.trim().isEmpty &&
+      merchantPattern.trim().isEmpty &&
+      shopPattern.trim().isEmpty &&
+      shopRules.isEmpty &&
+      paymentRules.isEmpty &&
+      ignoreBodyKeywords.isEmpty &&
+      ignoreTitleKeywords.isEmpty;
+
+  /// Whether this template applies to [combined] (title + body).
+  bool matches(String combined) {
+    if (isWildcard) return true;
+    bool test(String pattern) {
+      if (pattern.trim().isEmpty) return false;
+      try {
+        return RegExp(pattern, caseSensitive: false, multiLine: true)
+            .hasMatch(combined);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    return test(amountPattern) || test(merchantPattern) || test(shopPattern);
+  }
+
+  /// All ignore keywords joined for display purposes.
+  String get ignoredKeywordsSummary =>
+      [...ignoreBodyKeywords, ...ignoreTitleKeywords].join('、');
+
+  /// True when a simple ignore keyword hits [title] or [text]. Evaluated
+  /// before any extraction so a spam notification never reaches the parser.
+  bool hitsIgnoreKeyword(String title, String text) {
+    bool hit(String s, String keyword) {
+      final k = keyword.trim();
+      if (k.isEmpty) return false;
+      return RegExp(RegExp.escape(k), caseSensitive: false).hasMatch(s);
+    }
+
+    for (final k in ignoreBodyKeywords) {
+      if (hit('$title $text', k)) return true;
+    }
+    for (final k in ignoreTitleKeywords) {
+      if (hit(title, k)) return true;
+    }
+    return false;
+  }
+
 
   bool get hasAnnotation => amountSpan != null || merchantSpan != null;
 
@@ -139,6 +228,15 @@ class ParseTemplate {
     String? category,
     String? subCategory,
     String? currency,
+    bool? ignore,
+    String? shopPattern,
+    List<ShopRule>? shopRules,
+    List<PaymentRule>? paymentRules,
+    List<String>? ignoreBodyKeywords,
+    List<String>? ignoreTitleKeywords,
+    String? placeAddress,
+    double? placeLat,
+    double? placeLng,
   }) =>
       ParseTemplate(
         id: id,
@@ -156,6 +254,15 @@ class ParseTemplate {
         category: category ?? this.category,
         subCategory: subCategory ?? this.subCategory,
         currency: currency ?? this.currency,
+        ignore: ignore ?? this.ignore,
+        shopPattern: shopPattern ?? this.shopPattern,
+        shopRules: shopRules ?? this.shopRules,
+        paymentRules: paymentRules ?? this.paymentRules,
+        ignoreBodyKeywords: ignoreBodyKeywords ?? this.ignoreBodyKeywords,
+        ignoreTitleKeywords: ignoreTitleKeywords ?? this.ignoreTitleKeywords,
+        placeAddress: placeAddress ?? this.placeAddress,
+        placeLat: placeLat ?? this.placeLat,
+        placeLng: placeLng ?? this.placeLng,
       );
 
   Map<String, dynamic> toJson() => {
@@ -172,6 +279,15 @@ class ParseTemplate {
         'category': category,
         'subCategory': subCategory,
         'currency': currency,
+        'ignore': ignore,
+        'shopPattern': shopPattern,
+        'shopRules': shopRules.map((e) => e.toJson()).toList(),
+        'paymentRules': paymentRules.map((e) => e.toJson()).toList(),
+        'ignoreBodyKeywords': ignoreBodyKeywords,
+        'ignoreTitleKeywords': ignoreTitleKeywords,
+        'placeAddress': placeAddress,
+        'placeLat': placeLat,
+        'placeLng': placeLng,
       };
 
   factory ParseTemplate.fromJson(Map<String, dynamic> j) => ParseTemplate(
@@ -188,6 +304,27 @@ class ParseTemplate {
         category: (j['category'] ?? '').toString(),
         subCategory: (j['subCategory'] ?? '').toString(),
         currency: (j['currency'] ?? '').toString(),
+        ignore: j['ignore'] == true,
+        shopPattern: (j['shopPattern'] ?? '').toString(),
+        shopRules: (j['shopRules'] as List? ?? const [])
+            .map(ShopRule.fromJson)
+            .whereType<ShopRule>()
+            .toList(),
+        paymentRules: (j['paymentRules'] as List? ?? const [])
+            .map(PaymentRule.fromJson)
+            .whereType<PaymentRule>()
+            .toList(),
+        ignoreBodyKeywords: (j['ignoreBodyKeywords'] as List? ?? const [])
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        ignoreTitleKeywords: (j['ignoreTitleKeywords'] as List? ?? const [])
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        placeAddress: (j['placeAddress'] ?? '').toString(),
+        placeLat: (j['placeLat'] as num?)?.toDouble(),
+        placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
 }
 
@@ -217,17 +354,72 @@ class ParseTemplateStore {
     await sp.setString(_key, jsonEncode(list.map((e) => e.toJson()).toList()));
   }
 
-  /// Picks the best template for a package: an exact package match wins, then
-  /// a generic (package-less) template, otherwise null.
-  static Future<ParseTemplate?> findFor(String pkg) async {
+  static bool _appliesTo(ParseTemplate t, String title, String text) {
+    if (t.hitsIgnoreKeyword(title, text)) return true;
+    return t.matches('$title $text');
+  }
+
+  /// Every template that applies to [pkg] + this notification, ordered the way
+  /// they are evaluated: ignore rules first (app-scoped before generic), then
+  /// recording rules.
+  static Future<List<ParseTemplate>> candidatesFor(
+      String pkg, String title, String text) async {
     final all = await getAll();
-    if (pkg.isNotEmpty) {
-      for (final t in all) {
-        if (t.package.trim() == pkg) return t;
+    final own = <ParseTemplate>[];
+    final generic = <ParseTemplate>[];
+    for (final t in all) {
+      if (!_appliesTo(t, title, text)) continue;
+      if (t.package.trim() == pkg) {
+        own.add(t);
+      } else if (t.isGeneric && pkg.isNotEmpty) {
+        generic.add(t);
       }
     }
+    final ignores = <ParseTemplate>[];
+    final adds = <ParseTemplate>[];
+    for (final t in [...own, ...generic]) {
+      (t.ignore || t.hitsIgnoreKeyword(title, text) ? ignores : adds).add(t);
+    }
+    return [...ignores, ...adds];
+  }
+
+  /// The rule that decides what happens with this notification, if any.
+  /// An `ignore` rule (explicit or keyword-driven) wins over a recording rule.
+  static Future<ParseTemplate?> decide(
+      String pkg, String title, String text) async {
+    final list = await candidatesFor(pkg, title, text);
+    if (list.isEmpty) return null;
+    return list.first;
+  }
+
+  /// Picks the recording template for a notification, keeping title and body
+  /// separate so title-keyword ignore rules can be evaluated.
+  static Future<ParseTemplate?> findForNotification(
+      String pkg, String title, String text) async {
+    final list = await candidatesFor(pkg, title, text);
+    for (final t in list) {
+      if (t.ignore || t.hitsIgnoreKeyword(title, text)) continue;
+      return t;
+    }
+    if (title.isNotEmpty || text.isNotEmpty) return null;
+    return findFor(pkg);
+  }
+
+  /// Picks the template used to extract fields (skips ignore rules).
+  static Future<ParseTemplate?> findFor(String pkg, [String sample = '']) async {
+    if (sample.trim().isNotEmpty) {
+      final list = await candidatesFor(pkg, '', sample);
+      for (final t in list) {
+        if (!t.ignore && !t.hitsIgnoreKeyword('', sample)) return t;
+      }
+      return null;
+    }
+    final all = await getAll();
     for (final t in all) {
-      if (t.isGeneric) return t;
+      if (t.package.trim() == pkg && !t.ignore) return t;
+    }
+    for (final t in all) {
+      if (t.isGeneric && !t.ignore) return t;
     }
     return null;
   }
@@ -306,8 +498,19 @@ class ParseTemplateStore {
       final left = _leftAnchor(sample, toks, merchant.start);
       final anchorPart =
           left == null ? '' : '${RegExp.escape(left)}\\s*';
-      merchantPattern =
-          '$anchorPart([A-Za-z0-9][A-Za-z0-9 &\'_\\-./@]{0,40})';
+      // Selected words: use the FIRST selected word as a required anchor and
+      // keep the tail permissive, so a multi-word merchant
+      // ("PASARAYA MATAHARI U5 SUBA") is captured as one value while still
+      // tolerating a different branch/outlet suffix.
+      final selectedTokens = toks.where((t) => merchant.containsToken(t)).toList();
+      if (selectedTokens.length > 1) {
+        final head = RegExp.escape(selectedTokens.first.text);
+        merchantPattern =
+            '$anchorPart($head[A-Za-z0-9 &\'_\\-./@]{0,60})';
+      } else {
+        merchantPattern =
+            '$anchorPart([A-Za-z0-9][A-Za-z0-9 &\'_\\-./@]{0,40})';
+      }
     }
 
     return GeneratedPatterns(

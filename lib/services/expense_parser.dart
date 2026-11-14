@@ -1,6 +1,8 @@
 import '../models/expense.dart';
 import 'merchant_classifier.dart';
+import 'payment_accounts.dart';
 import 'parse_template_store.dart';
+import 'shop_rules.dart';
 
 /// Result of parsing a captured payment notification.
 class ParsedExpense {
@@ -10,6 +12,13 @@ class ParsedExpense {
   final String subCategory;
   final String paymentMethod;
   final String currency;
+
+  /// Shop / store name, either extracted by a template or left for the user.
+  final String shop;
+  final String address;
+  final double? lat;
+  final double? lng;
+
   const ParsedExpense({
     this.amount,
     required this.merchant,
@@ -17,6 +26,10 @@ class ParsedExpense {
     this.subCategory = '',
     this.paymentMethod = '其他',
     this.currency = 'RM',
+    this.shop = '',
+    this.address = '',
+    this.lat,
+    this.lng,
   });
 }
 
@@ -99,10 +112,28 @@ class ExpenseParser {
     String pkg = '',
   }) async {
     ParsedExpense? base;
-    final tpl = await ParseTemplateStore.findFor(pkg);
+    final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
     if (tpl != null) {
       try {
         base = _parseWithTemplate(tpl, title, text);
+        if (tpl.paymentRules.isNotEmpty) {
+          final acct =
+              await PaymentAccountStore.resolve(tpl.paymentRules, '$title $text');
+          if (acct.isNotEmpty) {
+            base = ParsedExpense(
+              amount: base.amount,
+              merchant: base.merchant,
+              category: base.category,
+              subCategory: base.subCategory,
+              paymentMethod: acct,
+              currency: base.currency,
+              shop: base.shop,
+              address: base.address,
+              lat: base.lat,
+              lng: base.lng,
+            );
+          }
+        }
       } catch (_) {
         base = null; // bad user regex -> fall back to generic rules
       }
@@ -123,6 +154,10 @@ class ExpenseParser {
       subCategory: mc.subCategory,
       paymentMethod: base.paymentMethod,
       currency: base.currency,
+      shop: base.shop,
+      address: base.address,
+      lat: base.lat,
+      lng: base.lng,
     );
   }
 
@@ -150,6 +185,17 @@ class ExpenseParser {
     }
     if (merchant.isEmpty) merchant = _extractMerchant(title, text);
 
+    String shop = '';
+    if (t.shopRules.isNotEmpty) {
+      shop = ShopRuleEngine.resolve(t.shopRules, combined);
+    }
+    if (shop.isEmpty && t.shopPattern.trim().isNotEmpty) {
+      final m = _firstMatch(t.shopPattern, combined);
+      if (m != null) shop = _cleanMerchant(_groupOrWhole(m));
+    }
+    if (shop.isEmpty && !t.ignore) shop = merchant;
+    if (shop.isNotEmpty) merchant = shop;
+
     final method = t.paymentMethod.trim().isNotEmpty
         ? t.paymentMethod.trim()
         : paymentMethodFrom('', combined);
@@ -165,6 +211,10 @@ class ExpenseParser {
       subCategory: t.subCategory.trim(),
       paymentMethod: method,
       currency: currency,
+      shop: shop,
+      address: t.placeAddress.trim(),
+      lat: t.placeLat,
+      lng: t.placeLng,
     );
   }
 

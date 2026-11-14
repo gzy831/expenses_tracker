@@ -8,6 +8,19 @@ class SettingsStore {
   static const _kSupportedPkgs = 'supported_pkgs';
   static const _kDefaultPayer = 'default_payer';
   static const _kDefaultCurrency = 'default_currency';
+  static const _kAskBeforeAdd = 'ask_before_add';
+  static const _kIgnoreKeywords = 'ignore_keywords';
+
+  /// Keywords that always mean "not an expense" (verification codes, promos).
+  static const List<String> defaultIgnoreKeywords = [
+    'otp',
+    '验证码',
+    'verification code',
+    'do not share',
+    'promotion',
+    'promo',
+    'cashback campaign',
+  ];
 
   static const List<String> defaultPackages = [
     'com.touchngo.tngwallet', // Touch 'n Go eWallet
@@ -53,5 +66,28 @@ class SettingsStore {
   static Future<void> setDefaultCurrency(String value) async {
     final sp = await SharedPreferences.getInstance();
     await sp.setString(_kDefaultCurrency, value);
+  }
+
+  /// When true, a notification that no template rules on is queued and the
+  /// user is asked 记账 / 忽略 instead of being recorded silently.
+  static Future<bool> isAskBeforeAdd() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_kAskBeforeAdd) ?? true;
+  }
+
+  static Future<void> setAskBeforeAdd(bool value) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(_kAskBeforeAdd, value);
+  }
+
+  static Future<List<String>> getIgnoreKeywords() async {
+    final sp = await SharedPreferences.getInstance();
+    final list = sp.getStringList(_kIgnoreKeywords);
+    return list ?? List.of(defaultIgnoreKeywords);
+  }
+
+  static Future<void> setIgnoreKeywords(List<String> value) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setStringList(_kIgnoreKeywords, value);
   }
 }

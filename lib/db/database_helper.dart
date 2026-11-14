@@ -6,7 +6,7 @@ class DatabaseHelper {
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
 
-  static const int _version = 3;
+  static const int _version = 5;
 
   Database? _db;
 
@@ -37,6 +37,7 @@ class DatabaseHelper {
             updated_at INTEGER,
             payment_method TEXT NOT NULL DEFAULT '其他',
             location TEXT NOT NULL DEFAULT '',
+            shop TEXT NOT NULL DEFAULT '',
             location_lat REAL,
             location_lng REAL,
             payer TEXT NOT NULL DEFAULT '',
@@ -44,11 +45,15 @@ class DatabaseHelper {
             splits TEXT NOT NULL DEFAULT '[]',
             currency TEXT NOT NULL DEFAULT 'RM',
             currency_amount REAL,
-            fx_rate REAL
+            fx_rate REAL,
+            kind TEXT NOT NULL DEFAULT 'expense',
+            counterparty TEXT NOT NULL DEFAULT ''
           )
         ''');
         await db.execute(
             'CREATE INDEX idx_expenses_created ON expenses(created_at)');
+        await db.execute(
+            'CREATE INDEX idx_expenses_kind ON expenses(kind)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -78,6 +83,19 @@ class DatabaseHelper {
           // 生活 was renamed to 日常 in v3; keep existing rows valid.
           await db.rawUpdate(
               "UPDATE expenses SET category = '日常' WHERE category = '生活'");
+        }
+        if (oldVersion < 4) {
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN shop TEXT NOT NULL DEFAULT ''");
+        }
+        if (oldVersion < 5) {
+          // Record type + transfer counterparty. Existing rows become 支出.
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'");
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN counterparty TEXT NOT NULL DEFAULT ''");
+          await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_expenses_kind ON expenses(kind)');
         }
       },
     );

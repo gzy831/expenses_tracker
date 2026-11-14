@@ -1,0 +1,149 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Card / wallet categories the user can file accounts under.
+class PaymentCategories {
+  static const creditCard = '信用卡';
+  static const debitCard = '银行卡';
+  static const wallet = '电子钱包';
+  static const cash = '现金';
+  static const transfer = '转账';
+
+  static const all = [creditCard, debitCard, wallet, cash, transfer];
+}
+
+/// One concrete way of paying: "Maybank AMEX 信用卡 ····5730".
+class PaymentAccount {
+  final String id;
+
+  /// Card brand / bank shown first: "Maybank AMEX".
+  final String label;
+
+  /// Last four digits, may be empty.
+  final String last4;
+
+  /// One of [PaymentCategories.all].
+  final String category;
+
+  const PaymentAccount({
+    required this.id,
+    required this.label,
+    this.last4 = '',
+    this.category = PaymentCategories.creditCard,
+  });
+
+  /// What gets written into the record: category is kept out of the text so
+  /// the statistics can group by card, not just by type.
+  String get display {
+    final base = label.trim();
+    final cat = category.trim();
+    final name =
+        (cat.isEmpty || base.endsWith(cat)) ? base : '$base $cat';
+    if (last4.trim().isEmpty) return name;
+    return '$name ····${last4.trim()}';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'last4': last4,
+        'category': category,
+      };
+
+  static PaymentAccount fromJson(Map<String, dynamic> j) => PaymentAccount(
+        id: (j['id'] ?? '').toString(),
+        label: (j['label'] ?? '').toString(),
+        last4: (j['last4'] ?? '').toString(),
+        category: (j['category'] ?? PaymentCategories.creditCard).toString(),
+      );
+}
+
+/// A rule that maps a fragment of the notification to a [PaymentAccount].
+class PaymentRule {
+  /// Text that must appear, e.g. "Maybankard 2 Amex Gold" or "ending 5730".
+  final String trigger;
+
+  /// [PaymentAccount.id] used when [trigger] matches.
+  final String accountId;
+
+  const PaymentRule({required this.trigger, required this.accountId});
+
+  bool get isUsable => trigger.trim().isNotEmpty && accountId.trim().isNotEmpty;
+
+  Map<String, dynamic> toJson() => {'trigger': trigger, 'accountId': accountId};
+
+  static PaymentRule? fromJson(dynamic j) {
+    if (j is! Map) return null;
+    final trigger = (j['trigger'] ?? '').toString().trim();
+    final accountId = (j['accountId'] ?? '').toString().trim();
+    if (trigger.isEmpty || accountId.isEmpty) return null;
+    return PaymentRule(trigger: trigger, accountId: accountId);
+  }
+}
+
+/// Persists the user's payment accounts.
+class PaymentAccountStore {
+  PaymentAccountStore._();
+
+  static const _key = 'payment_accounts';
+
+  static Future<List<PaymentAccount>> getAll() async {
+    final sp = await SharedPreferences.getInstance();
+    final raw = sp.getString(_key);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw) as List;
+      return list
+          .map((e) => PaymentAccount.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> saveAll(List<PaymentAccount> list) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(
+        _key, jsonEncode(list.map((e) => e.toJson()).toList()));
+  }
+
+  static Future<PaymentAccount> add({
+    required String label,
+    String last4 = '',
+    String category = PaymentCategories.creditCard,
+  }) async {
+    final all = await getAll();
+    final acct = PaymentAccount(
+      id: 'acc_${DateTime.now().microsecondsSinceEpoch}',
+      label: label.trim(),
+      last4: last4.trim(),
+      category: category,
+    );
+    await saveAll([...all, acct]);
+    return acct;
+  }
+
+  static Future<void> remove(String id) async {
+    final all = await getAll();
+    await saveAll(all.where((a) => a.id != id).toList());
+  }
+
+  /// Resolves the account for [text] using the template's [rules].
+  /// Longest trigger wins so "Maybankard 2 Amex Gold" beats "Amex".
+  static Future<String> resolve(
+      List<PaymentRule> rules, String text) async {
+    if (rules.isEmpty || text.trim().isEmpty) return '';
+    final accounts = await getAll();
+    final usable = rules.where((r) => r.isUsable).toList()
+      ..sort((a, b) => b.trigger.length - a.trigger.length);
+    for (final rule in usable) {
+      final trig = rule.trigger.trim();
+      final re = RegExp(RegExp.escape(trig), caseSensitive: false);
+      if (!re.hasMatch(text)) continue;
+      final hits = accounts.where((a) => a.id == rule.accountId).toList();
+      if (hits.isNotEmpty) return hits.first.display;
+    }
+    return '';
+  }
+}

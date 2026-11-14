@@ -28,6 +28,37 @@ class SplitGroup {
   SplitGroup copy() => SplitGroup(amount: amount, people: List.of(people));
 }
 
+/// Record type. One table stores three kinds of rows so a single list/stats
+/// pipeline can filter them:
+/// * [expense]  — 花出去的钱（默认，老数据全部归到这里）
+/// * [income]   — 收到的钱（不计入"月总开销"）
+/// * [transfer] — 还款 / 转账（谁还给谁），用于冲抵欠款
+class RecordKind {
+  RecordKind._();
+
+  static const String expense = 'expense';
+  static const String income = 'income';
+  static const String transfer = 'transfer';
+
+  static const List<String> all = [expense, income, transfer];
+
+  static String label(String k) {
+    switch (k) {
+      case income:
+        return '收入';
+      case transfer:
+        return '还款';
+      default:
+        return '支出';
+    }
+  }
+
+  static String safe(String? v) {
+    final s = (v ?? '').trim();
+    return all.contains(s) ? s : expense;
+  }
+}
+
 /// Data model for a single expense record.
 ///
 /// [amount] always stores the value converted to the base currency (RM) so the
@@ -35,6 +66,13 @@ class SplitGroup {
 /// made in a foreign currency, [currencyAmount] keeps the original amount and
 /// [fxRate] the manual rate used to convert it into RM.
 class Expense {
+  /// v3.9: the record is named by the shop; `merchant` is kept only so old
+  /// rows and exports still read sensibly.
+  String get displayName {
+    if (shop.trim().isNotEmpty) return shop.trim();
+    return merchant.trim();
+  }
+
   int? id;
   double amount; // always in RM (or base currency) for aggregation
   String merchant;
@@ -47,8 +85,11 @@ class Expense {
   int? updatedAt;
 
   // ---- Extended fields ------------------------------------------------
+  String kind; // expense / income / transfer
+  String counterparty; // transfer: 收款方（钱给了谁）；income: 可留空
   String paymentMethod; // Touch n Go / Boost / 现金 / 银行卡 ...
   String location; // human readable address / place
+  String shop; // shop / store name (may repeat across branches)
   double? locationLat;
   double? locationLng;
   String payer; // who paid
@@ -69,8 +110,11 @@ class Expense {
     this.rawText,
     required this.createdAt,
     this.updatedAt,
+    this.kind = RecordKind.expense,
+    this.counterparty = '',
     this.paymentMethod = '其他',
     this.location = '',
+    this.shop = '',
     this.locationLat,
     this.locationLng,
     this.payer = '',
@@ -96,8 +140,11 @@ class Expense {
       rawText: m['raw_text'] as String?,
       createdAt: m['created_at'] as int,
       updatedAt: m['updated_at'] as int?,
+      kind: RecordKind.safe(m['kind'] as String?),
+      counterparty: (m['counterparty'] as String?) ?? '',
       paymentMethod: (m['payment_method'] as String?) ?? '其他',
       location: (m['location'] as String?) ?? '',
+      shop: (m['shop'] as String?) ?? '',
       locationLat: (m['location_lat'] as num?)?.toDouble(),
       locationLng: (m['location_lng'] as num?)?.toDouble(),
       payer: (m['payer'] as String?) ?? '',
@@ -120,8 +167,11 @@ class Expense {
         'raw_text': rawText,
         'created_at': createdAt,
         'updated_at': updatedAt,
+        'kind': kind,
+        'counterparty': counterparty,
         'payment_method': paymentMethod,
         'location': location,
+        'shop': shop,
         'location_lat': locationLat,
         'location_lng': locationLng,
         'payer': payer,
@@ -159,6 +209,17 @@ class Expense {
 
   DateTime get dateTime => DateTime.fromMillisecondsSinceEpoch(createdAt);
 
+  bool get isIncome => kind == RecordKind.income;
+  bool get isTransfer => kind == RecordKind.transfer;
+  bool get isExpense => kind == RecordKind.expense;
+
+  String get kindLabel => RecordKind.label(kind);
+
+  /// First day of the bill month this record belongs to ("账单月份"): a
+  /// repayment is allocated against the months the debt was created in, so
+  /// grouping always uses this value.
+  DateTime get billMonth => DateTime(dateTime.year, dateTime.month, 1);
+
   /// True when the payment was made in a currency other than the base RM.
   bool get isForeignCurrency => currency != 'RM';
 
@@ -186,6 +247,9 @@ class Expense {
   /// * With explicit [splits]: each group is divided evenly among its people.
   /// * Without: the whole bill is split evenly between payer + participants.
   Map<String, double> personShares() {
+    // Only real spending creates per-person shares; income and repayments
+    // must never be counted as someone's consumption.
+    if (!isExpense) return const {};
     final out = <String, double>{};
     if (splits.isNotEmpty) {
       for (final g in splits) {
@@ -255,9 +319,11 @@ class ExpenseCategory {
 
   /// Maps legacy values (生活 was renamed to 日常) onto the current set.
   static String safe(String c) {
-    if (contains(c)) return c;
-    if (c == '生活') return '日常';
-    return '其他';
+    final v = c.trim();
+    if (v.isEmpty) return '其他';
+    if (v == '生活') return '日常';
+    // Runtime-added categories (CatalogStore) are valid too, so keep them.
+    return v;
   }
 
   static List<String> subsFor(String category) =>

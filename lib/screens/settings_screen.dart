@@ -6,9 +6,14 @@ import '../models/expense.dart';
 import '../services/export_service.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
+import '../services/payment_method_store.dart';
 import '../services/settings_store.dart';
 import 'capture_apps_screen.dart';
+import 'catalog_screen.dart';
 import 'parse_templates_screen.dart';
+import 'pending_screen.dart';
+import 'scan_notifications_screen.dart';
+import '../services/pending_store.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -27,6 +32,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _defaultPayer = '';
   String _defaultCurrency = 'RM';
   Map<String, String> _userMappings = {};
+  bool _askBeforeAdd = true;
+  int _pendingCount = 0;
 
   @override
   void initState() {
@@ -42,6 +49,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final payer = await SettingsStore.getDefaultPayer();
     final currency = await SettingsStore.getDefaultCurrency();
     final mappings = await MerchantClassifier.getUserMappings();
+    final ask = await SettingsStore.isAskBeforeAdd();
+    final pending = await PendingStore.count();
     if (!mounted) return;
     setState(() {
       _listenerEnabled = enabled;
@@ -51,6 +60,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _defaultPayer = payer;
       _defaultCurrency = currency;
       _userMappings = mappings;
+      _askBeforeAdd = ask;
+      _pendingCount = pending;
     });
   }
 
@@ -212,12 +223,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: _manageMappings,
             ),
             const Divider(),
+            SwitchListTile(
+              secondary: const Icon(Icons.help_outline),
+              title: const Text('未匹配模板时先问我'),
+              subtitle: const Text(
+                  '目标 App 弹出无法自动解析的通知时，先放进「待确认通知」，由你决定记账还是忽略'),
+              value: _askBeforeAdd,
+              onChanged: (v) async {
+                setState(() => _askBeforeAdd = v);
+                await SettingsStore.setAskBeforeAdd(v);
+              },
+            ),
+            ListTile(
+              leading: Badge(
+                isLabelVisible: _pendingCount > 0,
+                label: Text('$_pendingCount'),
+                child: const Icon(Icons.pending_actions),
+              ),
+              title: const Text('待确认通知'),
+              subtitle: Text(_pendingCount == 0
+                  ? '没有等待处理的通知'
+                  : '有 $_pendingCount 条通知等待你选择记账或忽略'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const PendingScreen()));
+                _load();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.manage_search),
+              title: const Text('扫描当前通知'),
+              subtitle: const Text('把通知栏里还在的付款通知补录进来（补回被跳过的）'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const ScanNotificationsScreen()));
+              },
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.category),
+              title: const Text('分类与参与人'),
+              subtitle: const Text('运行时新增分类 / 子分类 / 参与人，新建与编辑记录都能直接用'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const CatalogScreen()));
+                _load();
+              },
+            ),
+            const Divider(),
             ListTile(
               leading: const Icon(Icons.download),
               title: const Text('导出 CSV'),
               subtitle: const Text('把全部记录导出为 CSV 文件'),
               trailing: const Icon(Icons.chevron_right),
               onTap: _export,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.credit_card),
+              title: const Text('付款方式管理'),
+              subtitle: const Text(
+                  '可添加多张信用卡 / 银行卡 / 银行转账账户；记录里的付款方式就来自这里，统计按它分开'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => const _PaymentMethodsSheet(),
+                );
+                _load();
+              },
             ),
             const Divider(),
             ListTile(
@@ -255,8 +333,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 '5. 分账：一条账单可拆成多个分账组，例如 RM60 拆成「RM40 我和 A 平分」+「RM20 B 和 C 平分」；统计页会按人分开显示。\n'
                 '6. 非 RM 币种可记录原币金额并手动填汇率，自动折算为 RM 汇总。\n'
                 '7. 记录支持付款人、参与人、地点（可实时定位）。\n'
-                '8. 为保持后台稳定，请在系统设置中为本 App 关闭电池优化。\n'
-                '9. 所有数据仅保存在本机，不会上传到任何服务器。',
+                '8. 「商户/用途」写这笔钱花在谁身上或用来做什么（Grab、电费、房租），它不等于分类；分类是「日常/餐饮/购物」这种统计口径；「店名」是具体门店，用来挂地点，同一家店可以有多家分店。\n'
+                '9. 付款方式在「付款方式管理」里维护：每张卡、每个银行账户各建一条（如 Maybank Visa 2607、CIMB 转账），就能分开看每张卡的流水。\n'
+                '10. 添加记录时可切换「支出 / 收入 / 还款」：收入单独统计且不计入月总开销，只参与净现金流；还款填「从谁 → 还给谁」，会按账单月份从最早一笔开始冲抵欠款。\n'
+                '11. 统计页的「欠款明细」可以看谁欠我、我欠谁、按账单月份还欠多少，也可以只看某一个人的往来与该人消费（按参与人分摊口径）。\n'
+                '12. 为保持后台稳定，请在系统设置中为本 App 关闭电池优化。\n'
+                '13. 所有数据仅保存在本机，不会上传到任何服务器。',
                 style: TextStyle(
                     color: Colors.grey, fontSize: 13, height: 1.5),
               ),
@@ -484,6 +566,130 @@ class _MappingSheetState extends State<_MappingSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Bottom sheet: add / delete payment methods (cards, bank accounts).
+class _PaymentMethodsSheet extends StatefulWidget {
+  const _PaymentMethodsSheet();
+
+  @override
+  State<_PaymentMethodsSheet> createState() => _PaymentMethodsSheetState();
+}
+
+class _PaymentMethodsSheetState extends State<_PaymentMethodsSheet> {
+  final _ctrl = TextEditingController();
+  List<String> _methods = [];
+  List<String> _custom = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final methods = await PaymentMethodStore.getMethods();
+    final hasCustom = <String>[];
+    for (final m in methods) {
+      if (await PaymentMethodStore.isCustom(m)) hasCustom.add(m);
+    }
+    if (!mounted) return;
+    setState(() {
+      _methods = methods;
+      _custom = hasCustom;
+      _loading = false;
+    });
+  }
+
+  Future<void> _add() async {
+    final name = _ctrl.text.trim();
+    if (name.isEmpty) return;
+    await PaymentMethodStore.add(name);
+    _ctrl.clear();
+    await _load();
+  }
+
+  Future<void> _remove(String name) async {
+    await PaymentMethodStore.remove(name);
+    await _load();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final insets = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.only(bottom: insets),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.7,
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Row(
+                    children: [
+                      const Text('付款方式管理',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                  const Text(
+                    '每张信用卡、每个银行账户各建一条，记录时就能选到它，统计也能按付款方式分开看流水。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _ctrl,
+                          decoration: const InputDecoration(
+                            labelText: '新增付款方式',
+                            hintText: '例如 Maybank Visa 2607 / CIMB 转账',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(onPressed: _add, child: const Text('添加')),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  for (final m in _methods)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                          _custom.contains(m) ? Icons.credit_card : Icons.payments),
+                      title: Text(m),
+                      subtitle: _custom.contains(m)
+                          ? null
+                          : const Text('内置', style: TextStyle(fontSize: 11)),
+                      trailing: _custom.contains(m)
+                          ? IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 20),
+                              tooltip: '删除',
+                              onPressed: () => _remove(m),
+                            )
+                          : null,
+                    ),
+                  const SizedBox(height: 24),
+                ],
+              ),
       ),
     );
   }

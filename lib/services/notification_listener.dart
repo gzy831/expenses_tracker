@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import '../db/database_helper.dart';
 import '../models/expense.dart';
 import 'expense_parser.dart';
+import 'parse_template_store.dart';
+import 'pending_store.dart';
+import 'place_store.dart';
 import 'settings_store.dart';
 
 /// Bridges native notification capture with the Dart side.
@@ -12,7 +15,8 @@ import 'settings_store.dart';
 ///  * Event channel `expense/notifications` — native pushes raw notification
 ///    payloads ({package, title, text, time}) for the apps the user selected.
 ///  * Method channel `expense/state` — permission state, the installed-app
-///    list, and pushing the capture selection down to native storage.
+///    list, the currently posted notifications, and pushing the capture
+///    selection down to native storage.
 class NotificationListenerBridge {
   NotificationListenerBridge._();
 
@@ -49,6 +53,19 @@ class NotificationListenerBridge {
     }
   }
 
+  /// Notifications currently posted in the status bar. Used by the
+  /// "scan existing notifications" screen to backfill missed payments.
+  static Future<List<Map<String, dynamic>>> listActiveNotifications() async {
+    try {
+      final raw =
+          await _state.invokeMethod<List<dynamic>>('activeNotifications');
+      if (raw == null) return [];
+      return raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
   /// Pushes the currently selected packages to native storage so the listener
   /// service can filter notifications even when Flutter is not running.
   static Future<void> syncCapturePackages() async {
@@ -62,8 +79,13 @@ class NotificationListenerBridge {
 
   /// Starts listening to payment notifications and persisting parsed expenses.
   /// Called once after the database is ready. [onNew] fires after a record is
-  /// inserted so the caller can refresh its UI.
-  static void start(DatabaseHelper db, {VoidCallback? onNew}) {
+  /// inserted; [onPending] fires when a notification was queued for the user
+  /// to classify.
+  static void start(
+    DatabaseHelper db, {
+    VoidCallback? onNew,
+    VoidCallback? onPending,
+  }) {
     if (_sub != null) return;
 
     // Keep native filter in sync with the user's saved selection.
@@ -82,25 +104,81 @@ class NotificationListenerBridge {
         final supported = await SettingsStore.getSupportedPackages();
         if (!supported.contains(pkg)) return;
 
+        final combined = '$title $text';
+
+        // 1. An explicit ignore rule for this app wins over everything.
+        final decision = await ParseTemplateStore.decide(pkg, title, text);
+        if (decision != null &&
+            (decision.ignore ||
+                decision.hitsIgnoreKeyword(title, text))) {
+          return;
+        }
+
+        // 2. Global "not an expense" keywords (OTP, promo...) are skipped
+        //    unless a template explicitly says otherwise.
+        if (decision == null) {
+          final keywords = await SettingsStore.getIgnoreKeywords();
+          final lower = combined.toLowerCase();
+          if (keywords.any(
+              (k) => k.trim().isNotEmpty && lower.contains(k.toLowerCase()))) {
+            return;
+          }
+        }
+
         final parsed = await ExpenseParser.parseAsync(title, text, pkg: pkg);
-        if (parsed.amount == null) return;
+
+        if (parsed.amount == null) {
+          // Nothing usable — ask the user instead of guessing.
+          if (decision == null && await SettingsStore.isAskBeforeAdd()) {
+            await PendingStore.add(PendingNotification(
+              id: DateTime.now().microsecondsSinceEpoch.toString(),
+              package: pkg,
+              title: title,
+              text: text,
+              time: time,
+            ));
+            onPending?.call();
+          }
+          return;
+        }
 
         // Payer defaults to the one configured in Settings.
         final defaultPayer = await SettingsStore.getDefaultPayer();
         final isForeign = parsed.currency != 'RM';
 
+        // Shop / location: template values first, then the saved place that
+        // matches this shop (single match => auto fill; multiple => leave the
+        // address blank and let the user pick — the list flags it).
+        var address = parsed.address;
+        double? lat = parsed.lat;
+        double? lng = parsed.lng;
+        if (address.isEmpty && parsed.shop.isNotEmpty) {
+          final saved = await PlaceStore.forShop(parsed.shop);
+          if (saved.length == 1) {
+            address = saved.first.address;
+            lat = saved.first.lat;
+            lng = saved.first.lng;
+          }
+        }
+
         final expense = Expense(
           amount: parsed.amount!,
           merchant: parsed.merchant,
+          shop: parsed.shop,
           category: parsed.category,
           subCategory: parsed.subCategory,
           paymentMethod: parsed.paymentMethod,
-          note: text,
+          // Keep the notification headline (title) in the note, otherwise the
+          // record loses context such as "Maybank2u: Card Transaction".
+          note: title.trim().isEmpty ? text : '${title.trim()} · $text',
           sourcePkg: pkg,
-          rawText: text,
+          rawText: combined,
           createdAt: time,
           payer: defaultPayer,
           currency: parsed.currency,
+          location: address,
+          locationLat: lat,
+          locationLng: lng,
           // Foreign-currency captures keep the original amount; the user can
           // fill in the FX rate afterwards from the edit form.
           currencyAmount: isForeign ? parsed.amount : null,
