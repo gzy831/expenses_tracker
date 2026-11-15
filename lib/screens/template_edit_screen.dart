@@ -48,6 +48,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _placeTriggerCtrl;
   late final TextEditingController _placeQueryCtrl;
   late final TextEditingController _placeNameCtrl;
+  late final TextEditingController _shopNameCtrl;
   late final TextEditingController _payTriggerCtrl;
   late final TextEditingController _ignoreBodyCtrl;
   late final TextEditingController _ignoreTitleCtrl;
@@ -65,6 +66,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   bool _manualAmount = false;
   bool _ignore = false;
+  bool _generic = false;
+  bool _ignorePick = false;
   double? _placeLat;
   double? _placeLng;
 
@@ -86,6 +89,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _subCtrl = TextEditingController(text: e?.subCategory ?? '');
     _placeCtrl = TextEditingController(text: e?.placeAddress ?? '');
     _ignore = e?.ignore ?? false;
+    _generic = e?.generic ?? false;
 
     final shop =
         (e?.shopRules.isNotEmpty ?? false) ? e!.shopRules.first : null;
@@ -104,6 +108,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         TextEditingController(text: place?.triggers.join(', ') ?? '');
     _placeQueryCtrl = TextEditingController(text: e?.placeQuery ?? '');
     _placeNameCtrl = TextEditingController(text: e?.placeName ?? '');
+    _shopNameCtrl = TextEditingController(text: e?.shopName ?? '');
 
     final pay =
         (e?.paymentRules.isNotEmpty ?? false) ? e!.paymentRules.first : null;
@@ -156,6 +161,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _placeTriggerCtrl,
       _placeQueryCtrl,
       _placeNameCtrl,
+      _shopNameCtrl,
       _payTriggerCtrl,
       _ignoreBodyCtrl,
       _ignoreTitleCtrl,
@@ -219,6 +225,21 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   void _tapToken(TemplateToken t) {
+    // In ignore mode a tap adds the word to the ignore list instead of
+    // annotating a value: "promo", "cashback", "OTP" ...
+    if (_ignorePick) {
+      final words = _splitCsv(_ignoreBodyCtrl.text);
+      final t0 = t.text.trim();
+      if (t0.isEmpty) return;
+      if (words.any((w) => w.toLowerCase() == t0.toLowerCase())) {
+        setState(() => _ignoreBodyCtrl.text = words
+            .where((w) => w.toLowerCase() != t0.toLowerCase())
+            .join(', '));
+      } else {
+        setState(() => _ignoreBodyCtrl.text = [...words, t0].join(', '));
+      }
+      return;
+    }
     final cur = _spanFor(_mode);
     if (cur != null && cur.containsToken(t)) {
       _setSpan(_mode, null);
@@ -308,6 +329,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
       placeAddress: _placeCtrl.text.trim(),
       placeName: _placeNameCtrl.text.trim(),
+      shopName: _shopNameCtrl.text.trim(),
+      generic: _generic,
       placeLat: _placeLat,
       placeLng: _placeLng,
     );
@@ -481,20 +504,18 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
     if (chosen == null) return;
     final full = chosen.address.isNotEmpty ? chosen.address : chosen.name;
-    // Let the user name it on the spot: the record then shows "1U" instead of a
-    // 60-character address, while the real address + coordinates stay stored.
-    final alias = await showDialog<String>(
+    // Ask whether the shop name should be corrected with what the search found:
+    // the notification fragment ("SUSHIRO-1U") is usually abbreviated.
+    final corrected = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        // Prefill with the shop name from the search result ("Sushiro"), which
-        // is what the user actually recognises; they can still replace it with
-        // a branch alias such as "1U".
-        final suggestion = _placeNameCtrl.text.trim().isNotEmpty
-            ? _placeNameCtrl.text.trim()
-            : chosen.name.trim();
-        final ctrl = TextEditingController(text: suggestion);
+        final ctrl = TextEditingController(
+          text: _shopNameCtrl.text.trim().isNotEmpty
+              ? _shopNameCtrl.text.trim()
+              : chosen.name.trim(),
+        );
         return AlertDialog(
-          title: const Text('这个地点叫什么'),
+          title: const Text('店名要不要更正？'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -506,8 +527,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 controller: ctrl,
                 autofocus: true,
                 decoration: const InputDecoration(
-                  labelText: '显示成（留空就用完整地址）',
-                  hintText: '例如 1U / 公司楼下',
+                  labelText: '记录里显示的店名',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -516,12 +536,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, '__empty__'),
-              child: const Text('不用改名'),
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('保持原样'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('确定'),
+              child: const Text('用这个'),
             ),
           ],
         );
@@ -532,8 +552,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _placeCtrl.text = full;
       _placeLat = chosen.lat;
       _placeLng = chosen.lng;
-      if (alias != null) {
-        _placeNameCtrl.text = alias == '__empty__' ? '' : alias;
+      _placeNameCtrl.clear();
+      if (corrected != null && corrected.isNotEmpty) {
+        _shopNameCtrl.text = corrected;
       }
     });
   }
@@ -626,12 +647,47 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               style: TextStyle(fontSize: 11, color: Colors.grey),
             ),
           ),
-          const SizedBox(height: 16),
-          if (_shopTriggerCtrl.text.trim().isNotEmpty ||
+          const SizedBox(height: 10),
+          Card(
+            color: _generic ? Colors.teal.withValues(alpha: 0.06) : null,
+            child: SwitchListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+              title: const Text('同类通知通用',
+                  style:
+                      TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              subtitle: const Text(
+                '店名取「金额前面那段」、地点取「店名里 - 后面」、付款方式取「with 后面」，'
+                '所以同一家银行下一笔（不同店、不同金额、不同卡）也能自动识别。',
+                style: TextStyle(fontSize: 11, height: 1.4),
+              ),
+              value: _generic,
+              onChanged: (v) => setState(() => _generic = v),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _shopNameCtrl,
+            decoration: const InputDecoration(
+              labelText: '店名更正为（可选）',
+              hintText: '用搜到的完整店名，例如 Sushiro 1 Utama',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '通知里的店名常常不完整（SUSHIRO-1U）；填这里就会写进记录。',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+          const SizedBox(height: 10),
+          if (!_generic &&
+              (_shopTriggerCtrl.text.trim().isNotEmpty ||
               _placeTriggerCtrl.text.trim().isNotEmpty ||
               _placeQueryCtrl.text.trim().isNotEmpty ||
               _mode == AnnotateMode.shop ||
-              _mode == AnnotateMode.place)
+              _mode == AnnotateMode.place))
             _shopPlaceCard(),
           if (_payTriggerCtrl.text.trim().isNotEmpty ||
               _mode == AnnotateMode.payment)
@@ -639,7 +695,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           const SizedBox(height: 8),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
-            title: const Text('更多设置（分类 / 币种 / 正则）',
+            title: const Text('更多设置（分类 / 货币 / 正则）',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             children: [
               TextField(
@@ -733,6 +789,25 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   const Text('正文或标题里出现这些词，这条通知直接丢掉不记账。',
                       style: TextStyle(fontSize: 11, color: Colors.grey)),
                   const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      FilterChip(
+                        avatar: const Icon(Icons.touch_app, size: 14),
+                        label: const Text('点原文选忽略词'),
+                        selected: _ignorePick,
+                        onSelected: (v) => setState(() => _ignorePick = v),
+                      ),
+                      if (_ignorePick)
+                        ActionChip(
+                          avatar: const Icon(Icons.check, size: 14),
+                          label: const Text('选好了'),
+                          onPressed: () =>
+                              setState(() => _ignorePick = false),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   TextField(
                     controller: _ignoreBodyCtrl,
                     decoration: const InputDecoration(
@@ -786,11 +861,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     return Wrap(
       spacing: 8,
       children: [
-        chip(AnnotateMode.amount, '点金额', Colors.green),
-        chip(AnnotateMode.currency, '点币种', Colors.blue),
-        chip(AnnotateMode.shop, '点店名', Colors.orange),
-        chip(AnnotateMode.place, '点地点', Colors.teal),
-        chip(AnnotateMode.payment, '点付款方式', Colors.purple),
+        chip(AnnotateMode.amount, '金额', Colors.green),
+        chip(AnnotateMode.currency, '货币', Colors.blue),
+        chip(AnnotateMode.shop, '店名', Colors.orange),
+        chip(AnnotateMode.place, '地点', Colors.teal),
+        chip(AnnotateMode.payment, '付款方式', Colors.purple),
       ],
     );
   }
@@ -1076,19 +1151,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ),
               ],
             ),
-            if (pinned.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              TextField(
-                controller: _placeNameCtrl,
-                decoration: const InputDecoration(
-                  labelText: '显示成什么（可选）',
-                  hintText: '例如 1U / 公司楼下',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                onChanged: (_) => setState(() {}),
-              ),
-            ],
             const SizedBox(height: 10),
             TextField(
               controller: _placeQueryCtrl,

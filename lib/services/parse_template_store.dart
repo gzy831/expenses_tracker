@@ -143,6 +143,18 @@ class ParseTemplate {
   /// Optional display name for the fixed place ("1U", "公司楼下"). When set it
   /// is written into the record instead of the long formatted address.
   final String placeName;
+
+  /// Optional correction of the shop name ("SUSHIRO-1U" is incomplete; the
+  /// search says "Sushiro 1 Utama"). Written into the record instead of the raw
+  /// fragment. Empty => keep whatever the notification said.
+  final String shopName;
+
+  /// True for templates that must work on a whole family of notifications from
+  /// one app: amount / currency / shop / place / card are read by position
+  /// ("text before the amount", "after the dash", "after with"), so a new
+  /// merchant does not need its own template.
+  final bool generic;
+
   final double? placeLat;
   final double? placeLng;
 
@@ -170,6 +182,8 @@ class ParseTemplate {
     this.placeQuery = '',
     this.placeAddress = '',
     this.placeName = '',
+    this.shopName = '',
+    this.generic = false,
     this.placeLat,
     this.placeLng,
   });
@@ -255,6 +269,8 @@ class ParseTemplate {
     String? placeQuery,
     String? placeAddress,
     String? placeName,
+    String? shopName,
+    bool? generic,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -284,6 +300,8 @@ class ParseTemplate {
         placeQuery: placeQuery ?? this.placeQuery,
         placeAddress: placeAddress ?? this.placeAddress,
         placeName: placeName ?? this.placeName,
+        shopName: shopName ?? this.shopName,
+        generic: generic ?? this.generic,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -312,6 +330,8 @@ class ParseTemplate {
         'placeQuery': placeQuery,
         'placeAddress': placeAddress,
         'placeName': placeName,
+        'shopName': shopName,
+        'generic': generic,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -355,6 +375,8 @@ class ParseTemplate {
         placeQuery: (j['placeQuery'] ?? '').toString(),
         placeAddress: (j['placeAddress'] ?? '').toString(),
         placeName: (j['placeName'] ?? '').toString(),
+        shopName: (j['shopName'] ?? '').toString(),
+        generic: (j['generic'] as bool?) ?? false,
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );

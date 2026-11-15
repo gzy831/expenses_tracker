@@ -94,16 +94,100 @@ class ExpenseParser {
     return '';
   }
 
+  /// Reads one notification by structure instead of by fixed words: the shop is
+  /// whatever sits before the amount (minus a "-branch" suffix), the branch is
+  /// after the dash, and the card is whatever follows "with". This is what makes
+  /// one template cover SUSHIRO-1U, MCDONALDS-KT DAMANS, AEON-BANDAR UTAMA ...
+  static ParsedExpense? parseStructured(String title, String text) {
+    final body = text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    // The title is usually the app name ("Wallet"); only fall back to it when
+    // the body itself carries no amount.
+    final fromBody = _structureFrom(body);
+    if (fromBody != null) return fromBody;
+    return _structureFrom('$title $body'.trim());
+  }
+
+  static ParsedExpense? _structureFrom(String raw) {
+    if (raw.isEmpty) return null;
+    final m = _currencyAmount.firstMatch(raw) ?? _bareDecimal.firstMatch(raw);
+    if (m == null) return null;
+    final numText = m.group(m.groupCount) ?? '';
+    final amount = double.tryParse(numText.replaceAll(',', ''));
+    if (amount == null) return null;
+
+    final marker = _currencyMarker.firstMatch(m.group(0) ?? '');
+    final currency = _currencyCode(marker?.group(1) ?? '');
+
+    var before = raw.substring(0, m.start).trim();
+    // Drop a trailing currency marker and any separator left over from it.
+    before = before
+        .replaceAll(RegExp(
+            r'(RM|MYR|S\$|SGD|US\$|USD|HKD|THB|IDR|PHP|VND|CNY|RMB|¥|€|£|\$)\s*$',
+            caseSensitive: false),
+            '')
+        .trim();
+    before = before.replaceAll(RegExp(r'[\s\-–—:|•,*]+$'), '').trim();
+
+    var shop = before;
+    var place = '';
+    final sep = RegExp(r'\s*[-–—@]\s*').firstMatch(before);
+    if (sep != null && sep.start > 0) {
+      shop = before.substring(0, sep.start).trim();
+      place = before.substring(sep.end).trim();
+    }
+
+    final rest = raw.substring(m.end);
+    final payMatch = RegExp(
+            r'(?:with|via|using|paid with)\s+([^,;|]+)',
+            caseSensitive: false)
+        .firstMatch(rest);
+    final payment = (payMatch?.group(1) ?? '').trim();
+
+    return ParsedExpense(
+      amount: amount,
+      merchant: shop,
+      category: '其他',
+      paymentMethod: payment,
+      currency: currency,
+      shop: shop,
+      address: place,
+    );
+  }
+
+  /// "MYR" and "RM" both mean ringgit; keep the user-facing short form.
+  static String _currencyCode(String raw) {
+    final u = raw.trim().toUpperCase();
+    if (u.isEmpty) return 'RM';
+    const map = {
+      'MYR': 'RM',
+      'RM': 'RM',
+      'SGD': 'S\$',
+      'S\$': 'S\$',
+      'USD': 'US\$',
+      'US\$': 'US\$',
+    };
+    return map[u] ?? u;
+  }
+
   /// Parses synchronously (amount + merchant + inferred method); category is
   /// resolved asynchronously through the [MerchantClassifier].
   static ParsedExpense parse(String title, String text, {String pkg = ''}) {
     final combined = '$title $text';
+    final structured = parseStructured(title, text);
+    final amount = _extractAmount(combined) ?? structured?.amount;
+    final merchant = _extractMerchant(title, text);
     return ParsedExpense(
-      amount: _extractAmount(combined),
-      merchant: _extractMerchant(title, text),
+      amount: amount,
+      merchant: merchant.isNotEmpty ? merchant : (structured?.shop ?? ''),
       category: '其他',
-      paymentMethod: paymentMethodFrom(pkg, text),
+      // "with Maybank Visa 2 Gold Card ••2607" is the truthful source; the
+      // package-name guess ("转账" for anything bank-like) was misleading.
+      paymentMethod: structured?.paymentMethod.isNotEmpty == true
+          ? structured!.paymentMethod
+          : paymentMethodFrom(pkg, text),
       currency: _extractCurrency(combined),
+      shop: structured?.shop ?? '',
+      address: structured?.address ?? '',
     );
   }
 
@@ -118,7 +202,25 @@ class ExpenseParser {
     final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
     if (tpl != null) {
       try {
-        base = _parseWithTemplate(tpl, title, text);
+        if (tpl.generic) {
+          final st = parseStructured(title, text);
+          if (st != null) {
+            // Template pins only what it should pin; the rest is positional.
+            base = ParsedExpense(
+              amount: st.amount,
+              merchant: st.merchant,
+              category:
+                  tpl.category.trim().isEmpty ? st.category : tpl.category,
+              subCategory: tpl.subCategory.trim(),
+              paymentMethod: st.paymentMethod,
+              currency:
+                  tpl.currency.trim().isEmpty ? st.currency : tpl.currency,
+              shop: st.shop,
+              address: st.address,
+            );
+          }
+        }
+        base ??= _parseWithTemplate(tpl, title, text);
 
         if (tpl.paymentRules.isNotEmpty) {
           final acct =
@@ -143,14 +245,18 @@ class ExpenseParser {
         // "SUSHIRO 1U") and keep the first hit. Best-effort with a short
         // budget so a slow network never stalls the notification path; the
         // raw hint stays if the lookup fails.
-        if ((tpl.placeRules.isNotEmpty || tpl.placeQuery.trim().isNotEmpty) &&
+        final wantsPlace = tpl.placeRules.isNotEmpty ||
+            tpl.placeQuery.trim().isNotEmpty ||
+            tpl.generic;
+        if (wantsPlace &&
             tpl.placeAddress.trim().isEmpty &&
             tpl.placeLat == null &&
             base.address.trim().isNotEmpty) {
           final hint = base.address.trim();
           // A keyword lifted from the message is combined with the shop name
-          // ("SUSHIRO 1U"); a fixed query is used as typed.
-          final q = tpl.placeRules.isNotEmpty
+          // ("SUSHIRO 1U"); a fixed query is used as typed; a structural
+          // template combines the shop with the branch it just split off.
+          final q = (tpl.placeRules.isNotEmpty || tpl.generic)
               ? '${base.shop.trim()} $hint'.trim()
               : hint;
           try {
@@ -182,6 +288,20 @@ class ExpenseParser {
       }
     }
     base ??= parse(title, text, pkg: pkg);
+    if (tpl != null && tpl.shopName.trim().isNotEmpty) {
+      base = ParsedExpense(
+        amount: base.amount,
+        merchant: tpl.shopName.trim(),
+        category: base.category,
+        subCategory: base.subCategory,
+        paymentMethod: base.paymentMethod,
+        currency: base.currency,
+        shop: tpl.shopName.trim(),
+        address: base.address,
+        lat: base.lat,
+        lng: base.lng,
+      );
+    }
 
     // A loose word ("Boost", "Maybank", "transfer") becomes one of the user's
     // own accounts when it matches; otherwise the field stays empty rather than
