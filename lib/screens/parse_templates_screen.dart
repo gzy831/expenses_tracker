@@ -76,24 +76,30 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
   }
 
   Future<void> _edit({ParseTemplate? existing, String? pkg}) async {
+    // Editing or creating always targets this app's single template, so an
+    // existing rule is reused rather than a second one being appended.
+    var start = existing;
+    if (start == null && (pkg ?? '').trim().isNotEmpty) {
+      final all = await ParseTemplateStore.getAll();
+      for (final t in all) {
+        if (t.package.trim() == pkg && !t.ignore) {
+          start = t;
+          break;
+        }
+      }
+    }
+    if (!mounted) return;
     final result = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
-          existing: existing,
+          existing: start,
           apps: _apps,
           initialPackage: pkg,
         ),
       ),
     );
     if (result == null) return;
-    final next = List<ParseTemplate>.from(_templates);
-    final idx = next.indexWhere((t) => t.id == result.id);
-    if (idx >= 0) {
-      next[idx] = result;
-    } else {
-      next.add(result);
-    }
-    await _persist(next);
+    await ParseTemplateStore.upsert(result);
     await _load();
   }
 

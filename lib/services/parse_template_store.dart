@@ -52,6 +52,53 @@ class TextSpanRange {
   }
 }
 
+/// One learned merchant: the words that identify it in a notification plus the
+/// values written into the record. A wallet template collects these over time,
+/// so a known shop needs no re-annotation while an unseen one still falls back
+/// to the structural rules.
+class ShopEntry {
+  final String match;
+  final String name;
+  final String address;
+  final String category;
+  final String subCategory;
+
+  const ShopEntry({
+    required this.match,
+    this.name = '',
+    this.address = '',
+    this.category = '',
+    this.subCategory = '',
+  });
+
+  bool hits(String text) {
+    final m = match.trim();
+    if (m.isEmpty) return false;
+    return text.toLowerCase().contains(m.toLowerCase());
+  }
+
+  Map<String, dynamic> toJson() => {
+        'match': match,
+        'name': name,
+        'address': address,
+        'category': category,
+        'subCategory': subCategory,
+      };
+
+  static ShopEntry? fromJson(dynamic j) {
+    if (j is! Map) return null;
+    final match = (j['match'] ?? '').toString().trim();
+    if (match.isEmpty) return null;
+    return ShopEntry(
+      match: match,
+      name: (j['name'] ?? '').toString(),
+      address: (j['address'] ?? '').toString(),
+      category: (j['category'] ?? '').toString(),
+      subCategory: (j['subCategory'] ?? '').toString(),
+    );
+  }
+}
+
 /// Result of turning annotations into regexes.
 class GeneratedPatterns {
   final String amountPattern;
@@ -154,6 +201,8 @@ class ParseTemplate {
   /// ("text before the amount", "after the dash", "after with"), so a new
   /// merchant does not need its own template.
   final bool generic;
+  final List<ShopEntry> shops;
+
 
   final double? placeLat;
   final double? placeLng;
@@ -184,6 +233,7 @@ class ParseTemplate {
     this.placeName = '',
     this.shopName = '',
     this.generic = false,
+    this.shops = const [],
     this.placeLat,
     this.placeLng,
   });
@@ -271,6 +321,7 @@ class ParseTemplate {
     String? placeName,
     String? shopName,
     bool? generic,
+    List<ShopEntry>? shops,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -302,6 +353,7 @@ class ParseTemplate {
         placeName: placeName ?? this.placeName,
         shopName: shopName ?? this.shopName,
         generic: generic ?? this.generic,
+        shops: shops ?? this.shops,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -332,6 +384,7 @@ class ParseTemplate {
         'placeName': placeName,
         'shopName': shopName,
         'generic': generic,
+        'shops': shops.map((e) => e.toJson()).toList(),
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -377,6 +430,10 @@ class ParseTemplate {
         placeName: (j['placeName'] ?? '').toString(),
         shopName: (j['shopName'] ?? '').toString(),
         generic: (j['generic'] as bool?) ?? false,
+        shops: (j['shops'] as List? ?? const [])
+            .map(ShopEntry.fromJson)
+            .whereType<ShopEntry>()
+            .toList(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
@@ -401,6 +458,28 @@ class ParseTemplateStore {
     } catch (_) {
       return [];
     }
+  }
+
+  /// Upserts one template without touching the others. A package holds at most
+  /// one recording rule and one ignore rule, so saving a recording template
+  /// never drops the ignore rule (this is what made creating a template from a
+  /// record look like it deleted the earlier ones).
+  static Future<ParseTemplate> upsert(ParseTemplate tpl) async {
+    final all = await getAll();
+    var outgoing = tpl;
+    var idx = all.indexWhere((t) => t.id == tpl.id);
+    if (idx < 0) {
+      idx = all.indexWhere((t) =>
+          t.package.trim() == tpl.package.trim() && t.ignore == tpl.ignore);
+    }
+    if (idx >= 0) {
+      outgoing = ParseTemplate.fromJson({...tpl.toJson(), 'id': all[idx].id});
+      all[idx] = outgoing;
+    } else {
+      all.add(outgoing);
+    }
+    await saveAll(all);
+    return outgoing;
   }
 
   static Future<void> saveAll(List<ParseTemplate> list) async {

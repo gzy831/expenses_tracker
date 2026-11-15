@@ -206,17 +206,34 @@ class ExpenseParser {
           final st = parseStructured(title, text);
           if (st != null) {
             // Template pins only what it should pin; the rest is positional.
+            final rawAll = '$title $text';
+            ShopEntry? hit;
+            for (final sh in tpl.shops) {
+              if (sh.hits(rawAll) &&
+                  (hit == null || sh.match.length > hit.match.length)) {
+                hit = sh;
+              }
+            }
             base = ParsedExpense(
               amount: st.amount,
-              merchant: st.merchant,
-              category:
-                  tpl.category.trim().isEmpty ? st.category : tpl.category,
-              subCategory: tpl.subCategory.trim(),
+              merchant: (hit?.name.trim().isNotEmpty ?? false)
+                  ? hit!.name.trim()
+                  : st.merchant,
+              category: (hit?.category.trim().isNotEmpty ?? false)
+                  ? hit!.category
+                  : (tpl.category.trim().isEmpty ? st.category : tpl.category),
+              subCategory: (hit?.subCategory.trim().isNotEmpty ?? false)
+                  ? hit!.subCategory
+                  : tpl.subCategory.trim(),
               paymentMethod: st.paymentMethod,
               currency:
                   tpl.currency.trim().isEmpty ? st.currency : tpl.currency,
-              shop: st.shop,
-              address: st.address,
+              shop: (hit?.name.trim().isNotEmpty ?? false)
+                  ? hit!.name.trim()
+                  : st.shop,
+              address: (hit?.address.trim().isNotEmpty ?? false)
+                  ? hit!.address.trim()
+                  : st.address,
             );
           }
         }

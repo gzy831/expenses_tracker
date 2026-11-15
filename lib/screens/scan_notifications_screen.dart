@@ -69,20 +69,21 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
       final p = a['package'];
       return p != null && selected.contains(p);
     }).toList();
+    final pkg = (m['package'] ?? '').toString().trim();
+    final existing = pkg.isEmpty ? null : await ParseTemplateStore.findFor(pkg);
     if (!mounted) return;
     final tpl = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
           apps: apps,
+          existing: existing,
           initialSample: '${m['title'] ?? ''} ${m['text'] ?? ''}'.trim(),
-          initialPackage: (m['package'] ?? '').toString(),
+          initialPackage: pkg,
         ),
       ),
     );
     if (tpl == null) return;
-    final all = await ParseTemplateStore.getAll();
-    all.add(tpl);
-    await ParseTemplateStore.saveAll(all);
+    await ParseTemplateStore.upsert(tpl);
     if (mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('模板已保存')));

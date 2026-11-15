@@ -518,24 +518,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final selected = (await SettingsStore.getSupportedPackages()).toSet();
     final list = apps.where((a) => selected.contains(a['package'])).toList();
     if (!mounted) return;
+    final pkg = (e?.sourcePkg ?? '').trim();
+    // One recording template per app: edit the existing one so a new merchant
+    // is added to its list instead of wiping what was taught before.
+    final existing =
+        pkg.isEmpty ? null : await ParseTemplateStore.findFor(pkg);
     final tpl = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
           apps: list,
+          existing: existing,
           initialSample: sample,
-          initialPackage: e?.sourcePkg,
+          initialPackage: pkg,
         ),
       ),
     );
     if (tpl == null) return;
-    final all = await ParseTemplateStore.getAll();
-    final idx = all.indexWhere((t) => t.package == tpl.package);
-    if (idx >= 0) {
-      all[idx] = ParseTemplate.fromJson({...tpl.toJson(), 'id': all[idx].id});
-    } else {
-      all.add(tpl);
-    }
-    await ParseTemplateStore.saveAll(all);
+    await ParseTemplateStore.upsert(tpl);
     _toast('模板已保存，之后的同类通知会按新规则解析');
   }
 
