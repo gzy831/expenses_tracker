@@ -25,6 +25,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _listenerMissing = false;
   bool _bannerShown = false;
   bool _dialogShown = false;
+  int _rebindTries = 3;
 
   @override
   void initState() {
@@ -55,9 +56,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // unbound the service, so nothing is captured until the user toggles it.
     // Ask the system to rebind first; only prompt if that did not work.
     if (enabled && !connected) {
-      await NotificationListenerBridge.requestRebind();
-      await Future<void>.delayed(const Duration(milliseconds: 900));
-      connected = await NotificationListenerBridge.listenerConnected();
+      // A single rebind request often lands before the OS finishes boot/user
+      // unlock; retry twice with a short gap before bothering the user.
+      for (var attempt = 0; attempt < 3 && !connected; attempt++) {
+        _rebindTries = attempt + 1;
+        await NotificationListenerBridge.requestRebind();
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        connected = await NotificationListenerBridge.listenerConnected();
+      }
     }
 
     if (!mounted) return;
@@ -108,8 +114,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             Text(
               stillAllowed
-                  ? '系统里的开关还显示「允许」，但更新安装包后 Android 会把监听解绑，'
-                      '所以新通知收不到。请在系统设置里把本 App 的开关关掉、再打开一次。'
+                  ? '系统里的开关还显示「允许」，但安装/更新后 Android 会把监听解绑，'
+                      '所以新通知收不到。App 已经自动尝试重新绑定 ${_rebindTries} 次，'
+                      '仍没连上——请在系统设置里把本 App 的开关关掉、再打开一次。'
                   : 'App 需要「通知使用权」才能自动读取付款通知。请在系统设置里为本 App 打开开关。',
               style: const TextStyle(height: 1.5),
             ),

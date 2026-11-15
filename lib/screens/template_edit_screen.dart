@@ -486,7 +486,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final alias = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        final ctrl = TextEditingController(text: _placeNameCtrl.text);
+        // Prefill with the shop name from the search result ("Sushiro"), which
+        // is what the user actually recognises; they can still replace it with
+        // a branch alias such as "1U".
+        final suggestion = _placeNameCtrl.text.trim().isNotEmpty
+            ? _placeNameCtrl.text.trim()
+            : chosen.name.trim();
+        final ctrl = TextEditingController(text: suggestion);
         return AlertDialog(
           title: const Text('这个地点叫什么'),
           content: Column(

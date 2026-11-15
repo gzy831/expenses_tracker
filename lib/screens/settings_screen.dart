@@ -26,6 +26,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const _state = MethodChannel('expense/state');
 
   bool? _listenerEnabled;
+  bool _listenerConnected = false;
   bool _autoCapture = true;
   List<String> _packages = [];
   bool _onlineClassify = false;
@@ -45,6 +46,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _load() async {
     final enabled = await NotificationListenerBridge.listenerEnabled();
+    final connected =
+        enabled ? await NotificationListenerBridge.listenerConnected() : false;
     final auto = await SettingsStore.isAutoCapture();
     final pkgs = await SettingsStore.getSupportedPackages();
     final online = await MerchantClassifier.isOnlineEnabled();
@@ -58,6 +61,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() {
       _listenerEnabled = enabled;
+      _listenerConnected = connected;
       _autoCapture = auto;
       _packages = pkgs;
       _onlineClassify = online;
@@ -452,6 +456,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _permissionCard() {
     final enabled = _listenerEnabled;
+    final connected = _listenerConnected;
+    final ok = enabled == true && connected;
+    final halfOn = enabled == true && !connected;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -460,14 +467,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             Row(
               children: [
-                Icon(Icons.notifications_active,
-                    color: enabled == true ? Colors.green : Colors.orange),
+                Icon(
+                    halfOn ? Icons.notifications_off : Icons.notifications_active,
+                    color: ok ? Colors.green : Colors.orange),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     enabled == null
                         ? '正在检查权限状态…'
-                        : (enabled ? '通知使用权：已开启' : '通知使用权：未开启'),
+                        : !enabled
+                            ? '通知使用权：未开启'
+                            : connected
+                                ? '通知使用权：已连接，能收到通知'
+                                : '通知使用权：开了但没连上',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -478,17 +490,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ],
             ),
-            if (enabled == false) ...[
+            if (!ok) ...[
               const SizedBox(height: 12),
-              const Text(
-                '需要在系统设置中允许本 App 读取通知，才能自动记录付款。',
-                style: TextStyle(fontSize: 13, color: Colors.grey),
+              Text(
+                halfOn
+                    ? '开关看着是开的，但系统没有真正把监听绑定给本 App（换机、更新、省电模式后常见）。'
+                        '把开关关掉再打开一次就能恢复。'
+                    : '需要在系统设置中允许本 App 读取通知，才能自动记录付款。',
+                style: const TextStyle(fontSize: 13, color: Colors.grey),
               ),
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: _openListenerSettings,
                 icon: const Icon(Icons.settings),
-                label: const Text('去开启通知使用权'),
+                label: Text(halfOn ? '去设置里重新开启' : '去开启通知使用权'),
               ),
             ],
           ],
