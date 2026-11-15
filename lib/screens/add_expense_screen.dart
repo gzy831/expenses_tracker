@@ -8,7 +8,9 @@ import '../services/location_service.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
 import '../services/parse_template_store.dart';
+import '../services/payment_accounts.dart';
 import '../services/payment_method_store.dart';
+import '../widgets/payment_account_dialog.dart';
 import '../services/place_store.dart';
 import '../services/split_calculator.dart';
 import '../services/settings_store.dart';
@@ -104,7 +106,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _counterpartyCtrl = TextEditingController(text: e?.counterparty ?? '');
     _kind = e?.kind ?? widget.initialKind ?? RecordKind.expense;
     _category = ExpenseCategory.safe(e?.category ?? '其他');
-    _paymentMethod = PaymentMethods.safe(e?.paymentMethod ?? '其他');
+    // No built-in fallback: an empty field means "not chosen yet", and the
+    // options come only from the accounts the user created in 设置.
+    _paymentMethod = (e?.paymentMethod ?? '').trim();
     _locationLat = e?.locationLat;
     _locationLng = e?.locationLng;
     _participants = List.of(e?.participants ?? const []);
@@ -126,14 +130,22 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final cats = await CatalogStore.getCategories();
     final subs = await CatalogStore.getSubCategories();
     final people = await CatalogStore.getParticipants();
-    final methods = await PaymentMethodStore.getMethods();
+    final accounts = await PaymentAccountStore.getAll();
+    final legacy = await PaymentMethodStore.getMethods();
     if (!mounted) return;
     setState(() {
       _cats = cats;
       _subMap = subs;
       _knownPeople = people;
-      _paymentOptions = methods;
-      if (!_paymentOptions.contains(_paymentMethod)) {
+      // Accounts are the primary source now; legacy flat methods stay
+      // selectable so older records keep their original value.
+      final fromAccounts = accounts.map((a) => a.display).toList();
+      final extras = legacy
+          .where((m) => !fromAccounts.contains(m) && !PaymentMethods.all.contains(m))
+          .toList();
+      _paymentOptions = [...fromAccounts, ...extras];
+      if (_paymentMethod.isNotEmpty &&
+          !_paymentOptions.contains(_paymentMethod)) {
         // The saved method may be a custom one that was removed later.
         _paymentOptions = [..._paymentOptions, _paymentMethod];
       }
@@ -324,44 +336,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Future<void> _addPaymentMethodDialog() async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('新增付款方式'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: '名称',
-                hintText: '例如 Maybank Visa 2607 / CIMB 转账',
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text('每张卡、每个账户各建一条，统计页就能分开看流水。',
-                style: TextStyle(fontSize: 11, color: Colors.grey)),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('添加')),
-        ],
-      ),
-    );
-    if (name == null || name.isEmpty) return;
-    await PaymentMethodStore.add(name);
-    final list = await PaymentMethodStore.getMethods();
+    final draft = await showPaymentAccountDialog(context);
+    if (draft == null) return;
+    final acct = await savePaymentAccount(draft);
     if (!mounted) return;
     setState(() {
-      _paymentOptions = list;
-      _paymentMethod = name;
+      if (!_paymentOptions.contains(acct.display)) {
+        _paymentOptions = [..._paymentOptions, acct.display];
+      }
+      _paymentMethod = acct.display;
     });
   }
 
@@ -408,11 +391,21 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       ),
     );
     if (chosen == null) return;
+    var address = chosen.address.trim();
+    var lat = chosen.lat;
+    var lng = chosen.lng;
+    if (address.isEmpty && lat != null && lng != null) {
+      // The result had coordinates but no formatted address: resolve it rather
+      // than leaving the user's current address sitting in the field.
+      address = await LocationService.reverseGeocode(lat, lng);
+    }
+    if (address.isEmpty) address = chosen.name;
+    if (!mounted) return;
     setState(() {
       _shopCtrl.text = chosen.name;
-      if (chosen.address.isNotEmpty) _locationCtrl.text = chosen.address;
-      _locationLat = chosen.lat ?? _locationLat;
-      _locationLng = chosen.lng ?? _locationLng;
+      _locationCtrl.text = address;
+      _locationLat = lat;
+      _locationLng = lng;
     });
     await PlaceStore.upsert(SavedPlace(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
@@ -900,18 +893,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   : null,
               decoration: InputDecoration(
                 labelText: '付款方式',
+                hintText: '还没选，点右边 ＋ 添加或直接选',
                 prefixIcon: const Icon(Icons.payment),
                 border: const OutlineInputBorder(),
                 suffixIcon: IconButton(
                   icon: const Icon(Icons.add_circle_outline),
-                  tooltip: '新增付款方式（可加多张卡）',
+                  tooltip: '新增卡 / 账户',
                   onPressed: _addPaymentMethodDialog,
                 ),
               ),
               items: _paymentOptions
                   .map((p) => DropdownMenuItem(value: p, child: Text(p)))
                   .toList(),
-              onChanged: (v) => setState(() => _paymentMethod = v!),
+              onChanged: (v) => setState(() => _paymentMethod = v ?? ''),
             ),
             const SizedBox(height: 16),
             if (_showPlaceSections)
@@ -1268,6 +1262,8 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
   late final TextEditingController _q;
   List<PlaceCandidate> _saved = [];
   List<PlaceCandidate> _remote = [];
+  String _searchError = '';
+  String _searchStats = '';
   bool _searching = false;
   bool _loadingSaved = true;
 
@@ -1293,22 +1289,34 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
           .toList();
       _loadingSaved = false;
     });
+    if (_q.text.trim().isNotEmpty) _searchRemote();
   }
 
   Future<void> _searchRemote() async {
     final q = _q.text.trim();
     if (q.isEmpty) return;
-    setState(() => _searching = true);
-    final list = await LocationService.searchNearby(q, lat: widget.lat, lng: widget.lng);
+    setState(() {
+      _searching = true;
+      _searchError = '';
+    });
+    // Without coordinates every name lookup is unbounded and Overpass cannot
+    // run, which is the usual reason a search looks empty: fetch the position
+    // first, quietly, then search with it.
+    var lat = widget.lat;
+    var lng = widget.lng;
+    if (lat == null || lng == null) {
+      final located = await LocationService.currentWithAddress();
+      lat = located.lat;
+      lng = located.lng;
+    }
+    final res = await LocationService.searchPlaces(q, lat: lat, lng: lng);
     if (!mounted) return;
     setState(() {
-      _remote = list;
+      _remote = res.places;
+      _searchError = res.error;
+      _searchStats = res.stats;
       _searching = false;
     });
-    if (list.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('没有找到匹配的地点，检查网络后重试')));
-    }
   }
 
   @override
@@ -1412,14 +1420,52 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
                             ListTile(
                               dense: true,
                               leading: const Icon(Icons.add_location_alt),
-                              title: Text(c.name),
-                              subtitle: Text(c.address,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis),
+                              title: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(c.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis),
+                                  ),
+                                  if (c.distanceLabel.isNotEmpty)
+                                    Text('  ${c.distanceLabel}',
+                                        style: const TextStyle(
+                                            fontSize: 12, color: Colors.grey)),
+                                ],
+                              ),
+                              subtitle: Text(
+                                c.address.isEmpty ? '（无地址，选中后会尝试反查）' : c.address,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                               onTap: () => Navigator.pop(context, c),
                             ),
                         ],
-                        if (_saved.isEmpty && _remote.isEmpty)
+                        if (_remote.isNotEmpty && _searchStats.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                            child: Text('来源：$_searchStats',
+                                style: const TextStyle(
+                                    fontSize: 11, color: Colors.grey)),
+                          ),
+                        if (_searchError.isNotEmpty && _remote.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(_searchError,
+                                    style: const TextStyle(
+                                        fontSize: 12, color: Colors.red)),
+                                TextButton.icon(
+                                  icon: const Icon(Icons.refresh, size: 16),
+                                  label: const Text('再搜一次'),
+                                  onPressed: _searchRemote,
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (_saved.isEmpty && _remote.isEmpty && _searchError.isEmpty)
                           const Padding(
                             padding: EdgeInsets.all(24),
                             child: Center(

@@ -6,16 +6,18 @@ import '../services/location_service.dart';
 import '../services/parse_template_store.dart';
 import '../services/payment_accounts.dart';
 import '../services/shop_rules.dart';
+import '../widgets/payment_account_dialog.dart';
 
 /// Which field the next tap on the sample text assigns.
-enum AnnotateMode { amount, currency, shop, payment }
+enum AnnotateMode { amount, currency, shop, place, payment }
 
 /// Annotation-first template editor.
 ///
-/// The user pastes one real notification, taps the words that matter, and the
-/// rule is derived from that selection — no regex typing required:
+/// Paste one real notification, tap the words that matter, and the rule is
+/// derived from that selection — no regex typing required:
 ///   * 金额 / 币种 — patterns are generated as before.
 ///   * 店名 — tap the shop words, then choose one of three usages.
+///   * 地点 — tap the branch keyword ("1U"); capture searches "<shop> <keyword>".
 ///   * 付款方式 — tap the words that identify the card, then pick an account.
 class TemplateEditScreen extends StatefulWidget {
   final ParseTemplate? existing;
@@ -42,6 +44,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _placeCtrl;
   late final TextEditingController _shopTriggerCtrl;
   late final TextEditingController _shopValueCtrl;
+  late final TextEditingController _placeTriggerCtrl;
+  late final TextEditingController _placeQueryCtrl;
   late final TextEditingController _payTriggerCtrl;
   late final TextEditingController _ignoreBodyCtrl;
   late final TextEditingController _ignoreTitleCtrl;
@@ -54,6 +58,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   TextSpanRange? _amountSpan;
   TextSpanRange? _currencySpan;
   TextSpanRange? _shopSpan;
+  TextSpanRange? _placeSpan;
   TextSpanRange? _paymentSpan;
 
   bool _manualAmount = false;
@@ -90,6 +95,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     if (shop?.stopWords.isNotEmpty ?? false) {
       _stopWords = List.of(shop!.stopWords);
     }
+
+    final place =
+        (e?.placeRules.isNotEmpty ?? false) ? e!.placeRules.first : null;
+    _placeTriggerCtrl =
+        TextEditingController(text: place?.triggers.join(', ') ?? '');
+    _placeQueryCtrl = TextEditingController(text: e?.placeQuery ?? '');
 
     final pay =
         (e?.paymentRules.isNotEmpty ?? false) ? e!.paymentRules.first : null;
@@ -133,6 +144,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _placeCtrl,
       _shopTriggerCtrl,
       _shopValueCtrl,
+      _placeTriggerCtrl,
+      _placeQueryCtrl,
       _payTriggerCtrl,
       _ignoreBodyCtrl,
       _ignoreTitleCtrl,
@@ -152,6 +165,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         return _currencySpan;
       case AnnotateMode.shop:
         return _shopSpan;
+      case AnnotateMode.place:
+        return _placeSpan;
       case AnnotateMode.payment:
         return _paymentSpan;
     }
@@ -167,6 +182,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         case AnnotateMode.shop:
           _shopSpan = r;
           _shopTriggerCtrl.text = r?.slice(_sampleCtrl.text).trim() ?? '';
+        case AnnotateMode.place:
+          _placeSpan = r;
+          _placeTriggerCtrl.text = r?.slice(_sampleCtrl.text).trim() ?? '';
         case AnnotateMode.payment:
           _paymentSpan = r;
           _payTriggerCtrl.text = r?.slice(_sampleCtrl.text).trim() ?? '';
@@ -180,8 +198,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     if (cur != null && cur.containsToken(t)) {
       _setSpan(_mode, null);
     } else if (cur != null) {
-      // A second tap grows the selection across spaces, so "PASARAYA MATAHARI
-      // U5 SUBA" or "Maybankard 2 Amex Gold" can be picked in one gesture.
       _setSpan(_mode, cur.union(t));
     } else {
       _setSpan(_mode, TextSpanRange(t.start, t.end));
@@ -189,8 +205,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   void _regenerate() {
-    final tpl = _buildTemplate(id: 'tmp');
-    final g = ParseTemplateStore.generate(tpl);
+    final g = ParseTemplateStore.generate(_buildTemplate(id: 'tmp'));
     if (!_manualAmount) {
       setState(() => _amountCtrl.text = g.amountPattern);
     }
@@ -225,33 +240,52 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     ];
   }
 
+  /// Branch keyword ("1U"); at capture time it becomes "<shop> <keyword>"
+  /// and is resolved to a real place.
+  List<ShopRule> _placeRule() {
+    final triggers = _splitCsv(_placeTriggerCtrl.text);
+    if (triggers.isEmpty) return const [];
+    return [
+      ShopRule(
+        mode: ShopRuleMode.self,
+        triggers: triggers,
+        stopWords: const [],
+      ),
+    ];
+  }
+
   List<PaymentRule> _paymentRule() {
     final trigger = _payTriggerCtrl.text.trim();
     if (trigger.isEmpty || _payAccountId.isEmpty) return const [];
     return [PaymentRule(trigger: trigger, accountId: _payAccountId)];
   }
 
-  ParseTemplate _buildTemplate({required String id}) => ParseTemplate(
-        id: id,
-        label: _appLabel(),
-        package: _pkg,
-        sampleText: _sampleCtrl.text,
-        amountSpan: _amountSpan,
-        currencySpan: _currencySpan,
-        amountPattern: _amountCtrl.text.trim(),
-        paymentMethod: '',
-        category: _category,
-        subCategory: _subCtrl.text.trim(),
-        currency: _currencyIso,
-        ignore: _ignore,
-        shopRules: _shopRule(),
-        paymentRules: _paymentRule(),
-        ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
-        ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
-        placeAddress: _placeCtrl.text.trim(),
-        placeLat: _placeLat,
-        placeLng: _placeLng,
-      );
+  ParseTemplate _buildTemplate({required String id}) {
+    final hasKeyword = _splitCsv(_placeTriggerCtrl.text).isNotEmpty;
+    return ParseTemplate(
+      id: id,
+      label: _appLabel(),
+      package: _pkg,
+      sampleText: _sampleCtrl.text,
+      amountSpan: _amountSpan,
+      currencySpan: _currencySpan,
+      amountPattern: _amountCtrl.text.trim(),
+      paymentMethod: '',
+      category: _category,
+      subCategory: _subCtrl.text.trim(),
+      currency: _currencyIso,
+      ignore: _ignore,
+      shopRules: _shopRule(),
+      placeRules: _placeRule(),
+      placeQuery: hasKeyword ? '' : _placeQueryCtrl.text.trim(),
+      paymentRules: _paymentRule(),
+      ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
+      ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
+      placeAddress: _placeCtrl.text.trim(),
+      placeLat: _placeLat,
+      placeLng: _placeLng,
+    );
+  }
 
   void _save() {
     final hasIgnore = _splitCsv(_ignoreBodyCtrl.text).isNotEmpty ||
@@ -301,56 +335,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   Future<void> _addAccount() async {
-    final labelCtrl = TextEditingController();
-    final last4Ctrl = TextEditingController();
-    var category = PaymentCategories.creditCard;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('新增付款账户'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: category,
-                decoration: const InputDecoration(labelText: '类别'),
-                items: PaymentCategories.all
-                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                    .toList(),
-                onChanged: (v) => setLocal(() => category = v ?? category),
-              ),
-              TextField(
-                controller: labelCtrl,
-                autofocus: true,
-                decoration: const InputDecoration(
-                    labelText: '名称', hintText: '例如 Maybank AMEX'),
-              ),
-              TextField(
-                controller: last4Ctrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                    labelText: '尾号（可选）', hintText: '5730'),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
-            FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('添加')),
-          ],
-        ),
-      ),
-    );
-    if (ok != true || labelCtrl.text.trim().isEmpty) return;
-    final acct = await PaymentAccountStore.add(
-      label: labelCtrl.text.trim(),
-      last4: last4Ctrl.text.trim(),
-      category: category,
-    );
+    final draft = await showPaymentAccountDialog(context);
+    if (draft == null) return;
+    final acct = await savePaymentAccount(draft);
     if (!mounted) return;
     setState(() {
       _accounts = [..._accounts, acct];
@@ -358,12 +345,64 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     });
   }
 
+  /// Search right now so the saved address is a real one, not the keyword.
+  Future<void> _searchPlaceNow() async {
+    final q = _placeQueryCtrl.text.trim().isNotEmpty
+        ? _placeQueryCtrl.text.trim()
+        : '${_shopTriggerCtrl.text.trim()} ${_placeTriggerCtrl.text.trim()}'
+            .trim();
+    if (q.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('先填一个搜索词，例如 Sushiro 1 Utama')));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(const SnackBar(content: Text('正在搜索…')));
+    final located = await LocationService.currentWithAddress();
+    final res = await LocationService.searchPlaces(q,
+        lat: located.lat, lng: located.lng, limit: 5);
+    if (!mounted) return;
+    if (res.places.isEmpty) {
+      messenger.showSnackBar(
+          SnackBar(content: Text(res.error.isEmpty ? '没有找到结果' : res.error)));
+      return;
+    }
+    final chosen = await showModalBottomSheet<PlaceCandidate>(
+      context: context,
+      builder: (ctx) => ListView(
+        children: [
+          for (final p in res.places)
+            ListTile(
+              leading: const Icon(Icons.place),
+              title: Text(p.name),
+              subtitle: Text(p.address.isEmpty ? '（无地址）' : p.address),
+              trailing: p.distanceLabel.isEmpty
+                  ? null
+                  : Text(p.distanceLabel,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              onTap: () => Navigator.pop(ctx, p),
+            ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(res.stats,
+                style: const TextStyle(fontSize: 11, color: Colors.grey)),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null) return;
+    setState(() {
+      _placeCtrl.text = chosen.address.isNotEmpty ? chosen.address : chosen.name;
+      _placeLat = chosen.lat;
+      _placeLng = chosen.lng;
+    });
+  }
+
   // ---- UI -----------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    final sample = _sampleCtrl.text;
-    final tokens = ParseTemplateStore.tokenize(sample);
+    final tokens = ParseTemplateStore.tokenize(_sampleCtrl.text);
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.existing == null ? '新增解析模板' : '编辑解析模板'),
@@ -430,6 +469,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 _amountSpan = null;
                 _currencySpan = null;
                 _shopSpan = null;
+                _placeSpan = null;
                 _paymentSpan = null;
               });
               _regenerate();
@@ -438,7 +478,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           const SizedBox(height: 16),
           _modeSelector(),
           const SizedBox(height: 8),
-          _tokenCanvas(tokens, sample),
+          _tokenCanvas(tokens),
           const Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text(
@@ -450,6 +490,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           if (_shopTriggerCtrl.text.trim().isNotEmpty ||
               _mode == AnnotateMode.shop)
             _shopCard(),
+          if (_placeTriggerCtrl.text.trim().isNotEmpty ||
+              _mode == AnnotateMode.place ||
+              _placeQueryCtrl.text.trim().isNotEmpty)
+            _placeCard(),
           if (_payTriggerCtrl.text.trim().isNotEmpty ||
               _mode == AnnotateMode.payment)
             _paymentCard(),
@@ -537,29 +581,32 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ],
               ),
               const SizedBox(height: 12),
-              Row(
+              TextField(
+                controller: _placeCtrl,
+                decoration: const InputDecoration(
+                  labelText: '固定地点（可选，抓到就用这个）',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              Wrap(
+                spacing: 6,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _placeCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '固定地点（可选）',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.search, size: 16),
+                    label: const Text('搜索并选地点'),
+                    onPressed: _searchPlaceNow,
                   ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    icon: const Icon(Icons.my_location),
-                    tooltip: '用当前地址填充',
+                  TextButton.icon(
+                    icon: const Icon(Icons.my_location, size: 16),
+                    label: const Text('用我当前地址'),
                     onPressed: () async {
                       final messenger = ScaffoldMessenger.of(context);
                       final r = await LocationService.currentWithAddress();
                       if (!mounted) return;
                       if (r.address.isEmpty) {
-                        messenger.showSnackBar(
-                            const SnackBar(content: Text('取地址失败，请手动填写')));
+                        messenger.showSnackBar(const SnackBar(
+                            content: Text('取地址失败，请手动填写')));
                         return;
                       }
                       setState(() {
@@ -617,7 +664,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           ),
           const SizedBox(height: 8),
           const Text(
-            '金额、币种、店名、付款方式都可以直接在原文里点选，不用写正则。',
+            '金额、币种、店名、地点、付款方式都可以直接在原文里点选，不用写正则。',
             style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
           ),
         ],
@@ -627,10 +674,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   Widget _modeSelector() {
     Widget chip(AnnotateMode m, String label, Color color) {
-      final selected = _mode == m;
       return ChoiceChip(
         label: Text(label),
-        selected: selected,
+        selected: _mode == m,
         selectedColor: color.withValues(alpha: 0.25),
         onSelected: (_) => setState(() => _mode = m),
       );
@@ -642,12 +688,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         chip(AnnotateMode.amount, '点金额', Colors.green),
         chip(AnnotateMode.currency, '点币种', Colors.blue),
         chip(AnnotateMode.shop, '点店名', Colors.orange),
+        chip(AnnotateMode.place, '点地点', Colors.teal),
         chip(AnnotateMode.payment, '点付款方式', Colors.purple),
       ],
     );
   }
 
-  Widget _tokenCanvas(List<TemplateToken> tokens, String sample) {
+  Widget _tokenCanvas(List<TemplateToken> tokens) {
     if (tokens.isEmpty) {
       return Container(
         width: double.infinity,
@@ -682,6 +729,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           } else if (_shopSpan?.containsToken(t) ?? false) {
             bg = Colors.orange.withValues(alpha: 0.25);
             fg = Colors.orange.shade900;
+          } else if (_placeSpan?.containsToken(t) ?? false) {
+            bg = Colors.teal.withValues(alpha: 0.22);
+            fg = Colors.teal.shade800;
           } else if (_paymentSpan?.containsToken(t) ?? false) {
             bg = Colors.purple.withValues(alpha: 0.22);
             fg = Colors.purple.shade800;
@@ -835,6 +885,58 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ],
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Branch keyword ("1U") turned into a place search at capture time.
+  Widget _placeCard() {
+    final picked = _placeTriggerCtrl.text.trim();
+    return Card(
+      margin: const EdgeInsets.only(top: 4, bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.place, size: 18, color: Colors.teal),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    picked.isEmpty ? '地点：还没点选关键词' : '地点：选中「$picked」',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              picked.isEmpty
+                  ? '在原文里点一下门店 / 商场名（例如 1U），抓取时会用「店名 + 关键词」搜索并取最近的一家。'
+                  : '抓取时会用「${_shopTriggerCtrl.text.trim().isEmpty ? '店名' : _shopTriggerCtrl.text.trim()} $picked」搜索附近门店，把它的地址写进记录。',
+              style: const TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _placeQueryCtrl,
+              decoration: const InputDecoration(
+                labelText: '没有关键词时，固定搜这个（可选）',
+                hintText: '例如 Sushiro 1 Utama',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            if (picked.isNotEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text('已有关键词，固定搜索词会被忽略',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
           ],
         ),
       ),

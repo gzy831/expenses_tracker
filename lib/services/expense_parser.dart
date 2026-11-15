@@ -1,6 +1,7 @@
 import '../models/expense.dart';
 import 'merchant_classifier.dart';
 import 'payment_accounts.dart';
+import 'location_service.dart';
 import 'parse_template_store.dart';
 import 'shop_rules.dart';
 
@@ -24,7 +25,7 @@ class ParsedExpense {
     required this.merchant,
     required this.category,
     this.subCategory = '',
-    this.paymentMethod = '其他',
+    this.paymentMethod = '',
     this.currency = 'RM',
     this.shop = '',
     this.address = '',
@@ -88,7 +89,9 @@ class ExpenseParser {
         lower.contains('transaction')) {
       return '转账';
     }
-    return '其他';
+    // Nothing recognisable: leave it empty so the form shows "not chosen"
+    // instead of a fake 「其他」 that matches no account.
+    return '';
   }
 
   /// Parses synchronously (amount + merchant + inferred method); category is
@@ -116,6 +119,7 @@ class ExpenseParser {
     if (tpl != null) {
       try {
         base = _parseWithTemplate(tpl, title, text);
+
         if (tpl.paymentRules.isNotEmpty) {
           final acct =
               await PaymentAccountStore.resolve(tpl.paymentRules, '$title $text');
@@ -134,11 +138,71 @@ class ExpenseParser {
             );
           }
         }
+
+        // Place hint -> real address: search "<shop> <hint>" (e.g.
+        // "SUSHIRO 1U") and keep the first hit. Best-effort with a short
+        // budget so a slow network never stalls the notification path; the
+        // raw hint stays if the lookup fails.
+        if ((tpl.placeRules.isNotEmpty || tpl.placeQuery.trim().isNotEmpty) &&
+            tpl.placeAddress.trim().isEmpty &&
+            tpl.placeLat == null &&
+            base.address.trim().isNotEmpty) {
+          final hint = base.address.trim();
+          // A keyword lifted from the message is combined with the shop name
+          // ("SUSHIRO 1U"); a fixed query is used as typed.
+          final q = tpl.placeRules.isNotEmpty
+              ? '${base.shop.trim()} $hint'.trim()
+              : hint;
+          try {
+            final res = await LocationService.searchPlaces(q, limit: 3)
+                .timeout(const Duration(seconds: 8));
+            if (res.places.isNotEmpty) {
+              final p0 = res.places.first;
+              if (p0.address.trim().isNotEmpty) {
+                base = ParsedExpense(
+                  amount: base.amount,
+                  merchant: base.merchant,
+                  category: base.category,
+                  subCategory: base.subCategory,
+                  paymentMethod: base.paymentMethod,
+                  currency: base.currency,
+                  shop: base.shop,
+                  address: p0.address.trim(),
+                  lat: p0.lat,
+                  lng: p0.lng,
+                );
+              }
+            }
+          } catch (_) {
+            // keep the hint as-is
+          }
+        }
       } catch (_) {
         base = null; // bad user regex -> fall back to generic rules
       }
     }
     base ??= parse(title, text, pkg: pkg);
+
+    // A loose word ("Boost", "Maybank", "transfer") becomes one of the user's
+    // own accounts when it matches; otherwise the field stays empty rather than
+    // being filled with a value the dropdown does not contain.
+    if (base.paymentMethod.isNotEmpty) {
+      final matched = await PaymentAccountStore.matchDisplay(base.paymentMethod);
+      if (matched.isNotEmpty && matched != base.paymentMethod) {
+        base = ParsedExpense(
+          amount: base.amount,
+          merchant: base.merchant,
+          category: base.category,
+          subCategory: base.subCategory,
+          paymentMethod: matched,
+          currency: base.currency,
+          shop: base.shop,
+          address: base.address,
+          lat: base.lat,
+          lng: base.lng,
+        );
+      }
+    }
 
     // A template that pins a category wins over the knowledge base.
     if (base.category.isNotEmpty && base.category != '其他') {
@@ -204,6 +268,18 @@ class ExpenseParser {
         ? t.currency.trim()
         : _extractCurrency(combined);
 
+    // Place hint: when the template has no fixed address, the notification
+    // itself may name the branch ("... 1U ..."). It is kept as the address and
+    // resolved to a real place in [parseAsync].
+    String placeHint = '';
+    if (t.placeRules.isNotEmpty) {
+      placeHint = ShopRuleEngine.resolve(t.placeRules, combined).trim();
+    }
+    final fixedPlace = t.placeAddress.trim();
+    final fixedQuery = t.placeQuery.trim();
+    final resolvedAddress =
+        fixedPlace.isNotEmpty ? fixedPlace : (placeHint.isNotEmpty ? placeHint : fixedQuery);
+
     return ParsedExpense(
       amount: amount,
       merchant: merchant,
@@ -212,7 +288,7 @@ class ExpenseParser {
       paymentMethod: method,
       currency: currency,
       shop: shop,
-      address: t.placeAddress.trim(),
+      address: resolvedAddress,
       lat: t.placeLat,
       lng: t.placeLng,
     );

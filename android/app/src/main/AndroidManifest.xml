@@ -2,6 +2,10 @@
     <!-- Location: used to attach the payment location to expenses. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Network: shop / place search talks to Photon, Nominatim and Overpass.
+         Without this every lookup fails with a socket error. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:label="expense_tracker"

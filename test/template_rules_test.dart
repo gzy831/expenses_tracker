@@ -82,6 +82,7 @@ void main() {
           package: tng,
           ignore: true,
           shopPattern: r'at\s+([A-Za-z0-9 ]+)',
+          placeQuery: 'Sushiro 1 Utama',
           placeAddress: 'Jalan Ampang, Kuala Lumpur',
           placeLat: 3.16,
           placeLng: 101.71,
@@ -92,6 +93,7 @@ void main() {
       expect(all.single.shopPattern, isNotEmpty);
       expect(all.single.placeAddress, contains('Jalan Ampang'));
       expect(all.single.placeLat, closeTo(3.16, 0.001));
+      expect(all.single.placeQuery, 'Sushiro 1 Utama');
     });
   });
 

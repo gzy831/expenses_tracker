@@ -124,9 +124,38 @@ class PaymentAccountStore {
     return acct;
   }
 
+  static Future<void> update(PaymentAccount acct) async {
+    final all = await getAll();
+    await saveAll(
+        all.map((a) => a.id == acct.id ? acct : a).toList());
+  }
+
   static Future<void> remove(String id) async {
     final all = await getAll();
     await saveAll(all.where((a) => a.id != id).toList());
+  }
+
+  /// Maps loose words from a notification ("Boost", "Maybank", "debit") onto
+  /// one of the user's own accounts. Returns '' when nothing fits, so the form
+  /// can leave the field empty instead of inventing a value such as 「其他」.
+  static Future<String> matchDisplay(String hint) async {
+    final h = hint.trim().toLowerCase();
+    if (h.isEmpty) return '';
+    final accounts = await getAll();
+    if (accounts.isEmpty) return '';
+    PaymentAccount? best;
+    var bestScore = 0;
+    for (final a in accounts) {
+      final hay = '${a.category} ${a.label} ${a.last4}'.toLowerCase();
+      if (!hay.contains(h)) continue;
+      // Prefer the more specific account when several share a word.
+      final score = h.length;
+      if (score > bestScore) {
+        bestScore = score;
+        best = a;
+      }
+    }
+    return best?.display ?? '';
   }
 
   /// Resolves the account for [text] using the template's [rules].

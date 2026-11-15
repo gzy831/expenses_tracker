@@ -6,7 +6,7 @@ import '../models/expense.dart';
 import '../services/export_service.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
-import '../services/payment_method_store.dart';
+import 'payment_accounts_screen.dart';
 import '../services/settings_store.dart';
 import 'capture_apps_screen.dart';
 import 'catalog_screen.dart';
@@ -286,13 +286,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               leading: const Icon(Icons.credit_card),
               title: const Text('付款方式管理'),
               subtitle: const Text(
-                  '可添加多张信用卡 / 银行卡 / 银行转账账户；记录里的付款方式就来自这里，统计按它分开'),
+                  '按类别分组管理：一个类别下可以有多张卡 / 多个钱包；记录表单和解析模板都从这里取账户'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
-                await showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  builder: (_) => const _PaymentMethodsSheet(),
+                await Navigator.of(context).push(
+                  MaterialPageRoute(
+                      builder: (_) => const PaymentAccountsScreen()),
                 );
                 _load();
               },
@@ -566,130 +565,6 @@ class _MappingSheetState extends State<_MappingSheet> {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Bottom sheet: add / delete payment methods (cards, bank accounts).
-class _PaymentMethodsSheet extends StatefulWidget {
-  const _PaymentMethodsSheet();
-
-  @override
-  State<_PaymentMethodsSheet> createState() => _PaymentMethodsSheetState();
-}
-
-class _PaymentMethodsSheetState extends State<_PaymentMethodsSheet> {
-  final _ctrl = TextEditingController();
-  List<String> _methods = [];
-  List<String> _custom = [];
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final methods = await PaymentMethodStore.getMethods();
-    final hasCustom = <String>[];
-    for (final m in methods) {
-      if (await PaymentMethodStore.isCustom(m)) hasCustom.add(m);
-    }
-    if (!mounted) return;
-    setState(() {
-      _methods = methods;
-      _custom = hasCustom;
-      _loading = false;
-    });
-  }
-
-  Future<void> _add() async {
-    final name = _ctrl.text.trim();
-    if (name.isEmpty) return;
-    await PaymentMethodStore.add(name);
-    _ctrl.clear();
-    await _load();
-  }
-
-  Future<void> _remove(String name) async {
-    await PaymentMethodStore.remove(name);
-    await _load();
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final insets = MediaQuery.of(context).viewInsets.bottom;
-    return Padding(
-      padding: EdgeInsets.only(bottom: insets),
-      child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.7,
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  Row(
-                    children: [
-                      const Text('付款方式管理',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  const Text(
-                    '每张信用卡、每个银行账户各建一条，记录时就能选到它，统计也能按付款方式分开看流水。',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _ctrl,
-                          decoration: const InputDecoration(
-                            labelText: '新增付款方式',
-                            hintText: '例如 Maybank Visa 2607 / CIMB 转账',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(onPressed: _add, child: const Text('添加')),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  for (final m in _methods)
-                    ListTile(
-                      dense: true,
-                      leading: Icon(
-                          _custom.contains(m) ? Icons.credit_card : Icons.payments),
-                      title: Text(m),
-                      subtitle: _custom.contains(m)
-                          ? null
-                          : const Text('内置', style: TextStyle(fontSize: 11)),
-                      trailing: _custom.contains(m)
-                          ? IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 20),
-                              tooltip: '删除',
-                              onPressed: () => _remove(m),
-                            )
-                          : null,
-                    ),
-                  const SizedBox(height: 24),
-                ],
-              ),
       ),
     );
   }

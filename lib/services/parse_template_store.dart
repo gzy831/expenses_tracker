@@ -116,6 +116,10 @@ class ParseTemplate {
   /// legacy [shopPattern] when present.
   final List<ShopRule> shopRules;
 
+  /// Place-keyword rules: the fragment that names the branch ("1U"), so a
+  /// notification can be turned into a place search such as "SUSHIRO 1U".
+  final List<ShopRule> placeRules;
+
   /// v3.9 payment rules: notification fragment -> payment account.
   final List<PaymentRule> paymentRules;
 
@@ -126,9 +130,14 @@ class ParseTemplate {
   /// Keywords matched against the notification title only.
   final List<String> ignoreTitleKeywords;
 
+  /// Fixed search text used when the notification carries no place keyword,
+  /// e.g. "Sushiro 1 Utama". Resolved to coordinates at capture time.
+  final String placeQuery;
+
   /// Fixed address the template should attach (e.g. "TNB 缴费" has no shop but
   /// the user always pays from home). Empty => ask / use the saved place of the
   /// extracted shop.
+
   final String placeAddress;
   final double? placeLat;
   final double? placeLng;
@@ -150,9 +159,11 @@ class ParseTemplate {
     this.ignore = false,
     this.shopPattern = '',
     this.shopRules = const [],
+    this.placeRules = const [],
     this.paymentRules = const [],
     this.ignoreBodyKeywords = const [],
     this.ignoreTitleKeywords = const [],
+    this.placeQuery = '',
     this.placeAddress = '',
     this.placeLat,
     this.placeLng,
@@ -167,6 +178,7 @@ class ParseTemplate {
       merchantPattern.trim().isEmpty &&
       shopPattern.trim().isEmpty &&
       shopRules.isEmpty &&
+      placeRules.isEmpty &&
       paymentRules.isEmpty &&
       ignoreBodyKeywords.isEmpty &&
       ignoreTitleKeywords.isEmpty;
@@ -231,9 +243,11 @@ class ParseTemplate {
     bool? ignore,
     String? shopPattern,
     List<ShopRule>? shopRules,
+    List<ShopRule>? placeRules,
     List<PaymentRule>? paymentRules,
     List<String>? ignoreBodyKeywords,
     List<String>? ignoreTitleKeywords,
+    String? placeQuery,
     String? placeAddress,
     double? placeLat,
     double? placeLng,
@@ -257,9 +271,11 @@ class ParseTemplate {
         ignore: ignore ?? this.ignore,
         shopPattern: shopPattern ?? this.shopPattern,
         shopRules: shopRules ?? this.shopRules,
+        placeRules: placeRules ?? this.placeRules,
         paymentRules: paymentRules ?? this.paymentRules,
         ignoreBodyKeywords: ignoreBodyKeywords ?? this.ignoreBodyKeywords,
         ignoreTitleKeywords: ignoreTitleKeywords ?? this.ignoreTitleKeywords,
+        placeQuery: placeQuery ?? this.placeQuery,
         placeAddress: placeAddress ?? this.placeAddress,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
@@ -282,9 +298,11 @@ class ParseTemplate {
         'ignore': ignore,
         'shopPattern': shopPattern,
         'shopRules': shopRules.map((e) => e.toJson()).toList(),
+        'placeRules': placeRules.map((e) => e.toJson()).toList(),
         'paymentRules': paymentRules.map((e) => e.toJson()).toList(),
         'ignoreBodyKeywords': ignoreBodyKeywords,
         'ignoreTitleKeywords': ignoreTitleKeywords,
+        'placeQuery': placeQuery,
         'placeAddress': placeAddress,
         'placeLat': placeLat,
         'placeLng': placeLng,
@@ -310,6 +328,10 @@ class ParseTemplate {
             .map(ShopRule.fromJson)
             .whereType<ShopRule>()
             .toList(),
+        placeRules: (j['placeRules'] as List? ?? const [])
+            .map(ShopRule.fromJson)
+            .whereType<ShopRule>()
+            .toList(),
         paymentRules: (j['paymentRules'] as List? ?? const [])
             .map(PaymentRule.fromJson)
             .whereType<PaymentRule>()
@@ -322,6 +344,7 @@ class ParseTemplate {
             .map((e) => e.toString().trim())
             .where((e) => e.isNotEmpty)
             .toList(),
+        placeQuery: (j['placeQuery'] ?? '').toString(),
         placeAddress: (j['placeAddress'] ?? '').toString(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
