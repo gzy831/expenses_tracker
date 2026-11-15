@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../models/expense.dart';
@@ -46,6 +47,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _shopValueCtrl;
   late final TextEditingController _placeTriggerCtrl;
   late final TextEditingController _placeQueryCtrl;
+  late final TextEditingController _placeNameCtrl;
   late final TextEditingController _payTriggerCtrl;
   late final TextEditingController _ignoreBodyCtrl;
   late final TextEditingController _ignoreTitleCtrl;
@@ -101,6 +103,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _placeTriggerCtrl =
         TextEditingController(text: place?.triggers.join(', ') ?? '');
     _placeQueryCtrl = TextEditingController(text: e?.placeQuery ?? '');
+    _placeNameCtrl = TextEditingController(text: e?.placeName ?? '');
 
     final pay =
         (e?.paymentRules.isNotEmpty ?? false) ? e!.paymentRules.first : null;
@@ -120,6 +123,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _currencyIso = (e?.currency.isNotEmpty ?? false) ? e!.currency : 'RM';
     _amountSpan = e?.amountSpan;
     _currencySpan = e?.currencySpan;
+    // The shop/place/payment spans were never persisted, so they used to come
+    // back unhighlighted. Rebuild them from the saved rule text instead.
+    final sample = _sampleCtrl.text;
+    _shopSpan = _spanOf(_shopTriggerCtrl.text, sample);
+    _placeSpan = _spanOf(_placeTriggerCtrl.text, sample);
+    _paymentSpan = _spanOf(_payTriggerCtrl.text, sample);
     _manualAmount = (e?.amountPattern.trim().isNotEmpty ?? false) &&
         (e?.amountSpan == null);
     _loadCatalogs();
@@ -146,6 +155,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _shopValueCtrl,
       _placeTriggerCtrl,
       _placeQueryCtrl,
+      _placeNameCtrl,
       _payTriggerCtrl,
       _ignoreBodyCtrl,
       _ignoreTitleCtrl,
@@ -172,6 +182,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     }
   }
 
+  /// Locates [trigger] inside the sample text, so a reopened template shows the
+  /// same highlighted words it was saved with.
+  static TextSpanRange? _spanOf(String trigger, String text) {
+    final t = trigger.split(',').first.trim();
+    if (t.isEmpty) return null;
+    final i = text.indexOf(t);
+    if (i < 0) return null;
+    return TextSpanRange(i, i + t.length);
+  }
+
   void _setSpan(AnnotateMode m, TextSpanRange? r) {
     setState(() {
       switch (m) {
@@ -182,6 +202,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         case AnnotateMode.shop:
           _shopSpan = r;
           _shopTriggerCtrl.text = r?.slice(_sampleCtrl.text).trim() ?? '';
+          // Carry the picked words into "命中后写成" so renaming starts from
+          // something sensible instead of an empty box.
+          if (r != null) {
+            _shopValueCtrl.text = r.slice(_sampleCtrl.text).trim();
+          }
         case AnnotateMode.place:
           _placeSpan = r;
           _placeTriggerCtrl.text = r?.slice(_sampleCtrl.text).trim() ?? '';
@@ -282,6 +307,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
       ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
       placeAddress: _placeCtrl.text.trim(),
+      placeName: _placeNameCtrl.text.trim(),
       placeLat: _placeLat,
       placeLng: _placeLng,
     );
@@ -346,6 +372,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   /// Search right now so the saved address is a real one, not the keyword.
+  /// Results stream in per source, so the list appears in a second or two and
+  /// fills up while the slower sources finish.
   Future<void> _searchPlaceNow() async {
     final q = _placeQueryCtrl.text.trim().isNotEmpty
         ? _placeQueryCtrl.text.trim()
@@ -356,45 +384,151 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           const SnackBar(content: Text('先填一个搜索词，例如 Sushiro 1 Utama')));
       return;
     }
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(const SnackBar(content: Text('正在搜索…')));
-    final located = await LocationService.currentWithAddress();
-    final res = await LocationService.searchPlaces(q,
-        lat: located.lat, lng: located.lng, limit: 5);
+
+    final notifier = ValueNotifier<PlaceSearch?>(null);
+    final where = await LocationService.currentWithAddress();
+    // Kick the search off immediately; the sheet renders whatever arrived.
+    LocationService.searchPlaces(q,
+            lat: where.lat, lng: where.lng, limit: 6, onPartial: (p) {
+      notifier.value = p;
+    });
+
     if (!mounted) return;
-    if (res.places.isEmpty) {
-      messenger.showSnackBar(
-          SnackBar(content: Text(res.error.isEmpty ? '没有找到结果' : res.error)));
-      return;
-    }
     final chosen = await showModalBottomSheet<PlaceCandidate>(
       context: context,
-      builder: (ctx) => ListView(
-        children: [
-          for (final p in res.places)
-            ListTile(
-              leading: const Icon(Icons.place),
-              title: Text(p.name),
-              subtitle: Text(p.address.isEmpty ? '（无地址）' : p.address),
-              trailing: p.distanceLabel.isEmpty
-                  ? null
-                  : Text(p.distanceLabel,
-                      style: const TextStyle(fontSize: 12, color: Colors.grey)),
-              onTap: () => Navigator.pop(ctx, p),
+      isScrollControlled: true,
+      builder: (ctx) => ValueListenableBuilder<PlaceSearch?>(
+        valueListenable: notifier,
+        builder: (ctx2, res, _) {
+          final places = res?.places ?? const <PlaceCandidate>[];
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.search, size: 16),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text('搜索「$q」',
+                            style: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w600)),
+                      ),
+                      if (res == null)
+                        const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                    ],
+                  ),
+                ),
+                if (places.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      res == null
+                          ? '正在搜索…'
+                          : (res.error.isEmpty ? '还没有结果' : res.error),
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                        maxHeight:
+                            MediaQuery.of(ctx).size.height * 0.5),
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final p in places)
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(Icons.place, size: 18),
+                            title: Text(p.name, style: const TextStyle(fontSize: 13)),
+                            subtitle: Text(
+                                p.address.isEmpty ? '（无地址）' : p.address,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11)),
+                            trailing: p.distanceLabel.isEmpty
+                                ? null
+                                : Text(p.distanceLabel,
+                                    style: const TextStyle(
+                                        fontSize: 11, color: Colors.grey)),
+                            onTap: () => Navigator.pop(ctx, p),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (res != null && res.stats.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(res.stats,
+                          style:
+                              const TextStyle(fontSize: 10, color: Colors.grey)),
+                    ),
+                  ),
+              ],
             ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Text(res.stats,
-                style: const TextStyle(fontSize: 11, color: Colors.grey)),
-          ),
-        ],
+          );
+        },
       ),
     );
+
     if (chosen == null) return;
+    final full = chosen.address.isNotEmpty ? chosen.address : chosen.name;
+    // Let the user name it on the spot: the record then shows "1U" instead of a
+    // 60-character address, while the real address + coordinates stay stored.
+    final alias = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final ctrl = TextEditingController(text: _placeNameCtrl.text);
+        return AlertDialog(
+          title: const Text('这个地点叫什么'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(full,
+                  style: const TextStyle(fontSize: 11, color: Colors.grey)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: '显示成（留空就用完整地址）',
+                  hintText: '例如 1U / 公司楼下',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, '__empty__'),
+              child: const Text('不用改名'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('确定'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted) return;
     setState(() {
-      _placeCtrl.text = chosen.address.isNotEmpty ? chosen.address : chosen.name;
+      _placeCtrl.text = full;
       _placeLat = chosen.lat;
       _placeLng = chosen.lng;
+      if (alias != null) {
+        _placeNameCtrl.text = alias == '__empty__' ? '' : alias;
+      }
     });
   }
 
@@ -488,19 +622,18 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           ),
           const SizedBox(height: 16),
           if (_shopTriggerCtrl.text.trim().isNotEmpty ||
-              _mode == AnnotateMode.shop)
-            _shopCard(),
-          if (_placeTriggerCtrl.text.trim().isNotEmpty ||
-              _mode == AnnotateMode.place ||
-              _placeQueryCtrl.text.trim().isNotEmpty)
-            _placeCard(),
+              _placeTriggerCtrl.text.trim().isNotEmpty ||
+              _placeQueryCtrl.text.trim().isNotEmpty ||
+              _mode == AnnotateMode.shop ||
+              _mode == AnnotateMode.place)
+            _shopPlaceCard(),
           if (_payTriggerCtrl.text.trim().isNotEmpty ||
               _mode == AnnotateMode.payment)
             _paymentCard(),
           const SizedBox(height: 8),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
-            title: const Text('更多设置（分类 / 地点 / 币种 / 正则）',
+            title: const Text('更多设置（分类 / 币种 / 正则）',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             children: [
               TextField(
@@ -578,44 +711,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                       label: const Text('新增子分类'),
                       onPressed: () => _addSubCategory(_category),
                     ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _placeCtrl,
-                decoration: const InputDecoration(
-                  labelText: '固定地点（可选，抓到就用这个）',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              Wrap(
-                spacing: 6,
-                children: [
-                  TextButton.icon(
-                    icon: const Icon(Icons.search, size: 16),
-                    label: const Text('搜索并选地点'),
-                    onPressed: _searchPlaceNow,
-                  ),
-                  TextButton.icon(
-                    icon: const Icon(Icons.my_location, size: 16),
-                    label: const Text('用我当前地址'),
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      final r = await LocationService.currentWithAddress();
-                      if (!mounted) return;
-                      if (r.address.isEmpty) {
-                        messenger.showSnackBar(const SnackBar(
-                            content: Text('取地址失败，请手动填写')));
-                        return;
-                      }
-                      setState(() {
-                        _placeCtrl.text = r.address;
-                        _placeLat = r.lat;
-                        _placeLng = r.lng;
-                      });
-                    },
-                  ),
                 ],
               ),
             ],
@@ -753,33 +848,64 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     );
   }
 
-  /// What to do with the tapped shop words.
-  Widget _shopCard() {
+  /// Shop name and place in one card: they are decided together (the place
+  /// search is "<shop> <branch keyword>"), so keeping them apart meant jumping
+  /// between cards and a hidden 更多设置 section.
+  Widget _shopPlaceCard() {
     final picked = _shopTriggerCtrl.text.trim();
+    final placePicked = _placeTriggerCtrl.text.trim();
+    final pinned = _placeCtrl.text.trim();
+    final alias = _placeNameCtrl.text.trim();
+    final shopForSearch = picked.isEmpty ? '店名' : picked;
+    final searchHint = pinned.isEmpty && placePicked.isNotEmpty
+        ? '抓取时用「$shopForSearch $placePicked」搜附近门店，把地址写进记录'
+        : pinned.isEmpty
+            ? '抓取时按正文里的地点关键词搜；没有关键词就用下面的固定搜索词'
+            : '已固定地点：抓到这条通知时直接用「${alias.isEmpty ? pinned : alias}」';
+
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 2, bottom: 6),
+          child: Text(text,
+              style: const TextStyle(fontSize: 11, color: Colors.grey)),
+        );
+
     return Card(
       margin: const EdgeInsets.only(top: 4, bottom: 8),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // ---- shop ----
             Row(
               children: [
                 const Icon(Icons.storefront, size: 18, color: Colors.orange),
                 const SizedBox(width: 6),
+                const Text('店名',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    picked.isEmpty ? '店名：还没点选' : '店名：选中「$picked」',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w600, fontSize: 13),
+                    picked.isEmpty ? '还没点选' : '「$picked」',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: picked.isEmpty ? Colors.grey : Colors.orange),
                   ),
                 ),
+                if (picked.isNotEmpty)
+                  TextButton(
+                    onPressed: () => _setSpan(AnnotateMode.shop, null),
+                    style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                    child: const Text('清除', style: TextStyle(fontSize: 11)),
+                  ),
               ],
             ),
             const SizedBox(height: 8),
-            const Text('要怎么用这几个字：',
-                style: TextStyle(fontSize: 12, color: Colors.grey)),
-            const SizedBox(height: 6),
             Wrap(
               spacing: 6,
               runSpacing: 4,
@@ -793,8 +919,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ChoiceChip(
                   label: const Text('固定写成别的名字'),
                   selected: _shopMode == ShopRuleMode.literal,
-                  onSelected: (_) =>
-                      setState(() => _shopMode = ShopRuleMode.literal),
+                  onSelected: (_) => setState(() {
+                    _shopMode = ShopRuleMode.literal;
+                    if (_shopValueCtrl.text.trim().isEmpty) {
+                      _shopValueCtrl.text = picked;
+                    }
+                  }),
                 ),
                 ChoiceChip(
                   label: const Text('取它前后的一段'),
@@ -814,6 +944,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
+                onChanged: (_) => setState(() {}),
               ),
             ],
             if (_shopMode == ShopRuleMode.anchor) ...[
@@ -828,9 +959,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                     setState(() => _shopAfter = v.first),
               ),
               const SizedBox(height: 10),
-              const Text('遇到这些词就停：',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
-              const SizedBox(height: 4),
+              label('遇到这些词就停：'),
               Wrap(
                 spacing: 6,
                 runSpacing: 4,
@@ -856,71 +985,104 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   ActionChip(
                     avatar: const Icon(Icons.add, size: 14),
                     label: const Text('加词'),
-                    onPressed: () async {
-                      final ctrl = TextEditingController();
-                      final v = await showDialog<String>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Text('新增停止词'),
-                          content: TextField(
-                            controller: ctrl,
-                            autofocus: true,
-                            decoration: const InputDecoration(labelText: '词'),
-                          ),
-                          actions: [
-                            TextButton(
-                                onPressed: () => Navigator.pop(ctx),
-                                child: const Text('取消')),
-                            FilledButton(
-                                onPressed: () =>
-                                    Navigator.pop(ctx, ctrl.text.trim()),
-                                child: const Text('添加')),
-                          ],
-                        ),
-                      );
-                      if (v == null || v.isEmpty) return;
-                      setState(() => _stopWords = [..._stopWords, v]);
-                    },
+                    onPressed: _addStopWord,
                   ),
                 ],
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
 
-  /// Branch keyword ("1U") turned into a place search at capture time.
-  Widget _placeCard() {
-    final picked = _placeTriggerCtrl.text.trim();
-    return Card(
-      margin: const EdgeInsets.only(top: 4, bottom: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+            const Divider(height: 24),
+
+            // ---- place ----
             Row(
               children: [
                 const Icon(Icons.place, size: 18, color: Colors.teal),
                 const SizedBox(width: 6),
+                const Text('地点',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    picked.isEmpty ? '地点：还没点选关键词' : '地点：选中「$picked」',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w600, fontSize: 13),
+                    placePicked.isEmpty
+                        ? (pinned.isEmpty ? '还没点选关键词' : '固定地点')
+                        : '关键词「$placePicked」',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: placePicked.isEmpty && pinned.isEmpty
+                            ? Colors.grey
+                            : Colors.teal),
                   ),
                 ),
+                if (pinned.isNotEmpty)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Text('已固定',
+                        style: TextStyle(fontSize: 10, color: Colors.teal)),
+                  ),
               ],
             ),
             const SizedBox(height: 6),
-            Text(
-              picked.isEmpty
-                  ? '在原文里点一下门店 / 商场名（例如 1U），抓取时会用「店名 + 关键词」搜索并取最近的一家。'
-                  : '抓取时会用「${_shopTriggerCtrl.text.trim().isEmpty ? '店名' : _shopTriggerCtrl.text.trim()} $picked」搜索附近门店，把它的地址写进记录。',
-              style: const TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+            Text(searchHint,
+                style: const TextStyle(
+                    fontSize: 11, color: Colors.grey, height: 1.4)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _placeCtrl,
+              decoration: InputDecoration(
+                labelText: '固定地点（地址，抓到就用它）',
+                hintText: '搜一个门店，或直接填地址',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: _placeCtrl.text.trim().isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear, size: 16),
+                        tooltip: '清除固定地点',
+                        onPressed: () => setState(() {
+                          _placeCtrl.clear();
+                          _placeLat = null;
+                          _placeLng = null;
+                        }),
+                      ),
+              ),
+              onChanged: (_) => setState(() {}),
             ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton.icon(
+                  icon: const Icon(Icons.search, size: 16),
+                  label: const Text('搜索并选地点', style: TextStyle(fontSize: 12)),
+                  onPressed: _searchPlaceNow,
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.my_location, size: 16),
+                  label: const Text('用我当前地址', style: TextStyle(fontSize: 12)),
+                  onPressed: _useCurrentAddress,
+                ),
+              ],
+            ),
+            if (pinned.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              TextField(
+                controller: _placeNameCtrl,
+                decoration: const InputDecoration(
+                  labelText: '显示成什么（可选）',
+                  hintText: '例如 1U / 公司楼下',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
             const SizedBox(height: 10),
             TextField(
               controller: _placeQueryCtrl,
@@ -931,16 +1093,50 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 isDense: true,
               ),
             ),
-            if (picked.isNotEmpty)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
-                child: Text('已有关键词，固定搜索词会被忽略',
-                    style: TextStyle(fontSize: 11, color: Colors.grey)),
-              ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _addStopWord() async {
+    final ctrl = TextEditingController();
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增停止词'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '词'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (v == null || v.isEmpty) return;
+    setState(() => _stopWords = [..._stopWords, v]);
+  }
+
+  Future<void> _useCurrentAddress() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final r = await LocationService.currentWithAddress();
+    if (!mounted) return;
+    if (r.address.isEmpty) {
+      messenger.showSnackBar(
+          const SnackBar(content: Text('取地址失败，请手动填写')));
+      return;
+    }
+    setState(() {
+      _placeCtrl.text = r.address;
+      _placeLat = r.lat;
+      _placeLng = r.lng;
+    });
   }
 
   /// Which account the tapped payment words belong to.

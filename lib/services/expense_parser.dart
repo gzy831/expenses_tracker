@@ -277,8 +277,15 @@ class ExpenseParser {
     }
     final fixedPlace = t.placeAddress.trim();
     final fixedQuery = t.placeQuery.trim();
-    final resolvedAddress =
-        fixedPlace.isNotEmpty ? fixedPlace : (placeHint.isNotEmpty ? placeHint : fixedQuery);
+    // A rename only applies when the template really pins a place, otherwise
+    // the hint must stay searchable.
+    final alias = t.placeName.trim();
+    final pinned = fixedPlace.isNotEmpty || t.placeLat != null;
+    final resolvedAddress = (alias.isNotEmpty && pinned)
+        ? alias
+        : (fixedPlace.isNotEmpty
+            ? fixedPlace
+            : (placeHint.isNotEmpty ? placeHint : fixedQuery));
 
     return ParsedExpense(
       amount: amount,

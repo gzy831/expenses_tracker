@@ -1275,6 +1275,7 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
   String _searchStats = '';
   late final TextEditingController _manualCtrl = TextEditingController();
   bool _searching = false;
+  int _searchSeq = 0;
   bool _loadingSaved = true;
 
   @override
@@ -1320,8 +1321,19 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
       lat = located.lat;
       lng = located.lng;
     }
-    final res = await LocationService.searchPlaces(q, lat: lat, lng: lng);
-    if (!mounted) return;
+    // Render each source as it lands: the system/Photon hits are usually in
+    // hand within 1-2s while Overpass can still be finishing.
+    final seq = ++_searchSeq;
+    final res = await LocationService.searchPlaces(q,
+        lat: lat, lng: lng, onPartial: (partial) {
+      if (!mounted || seq != _searchSeq) return;
+      setState(() {
+        _remote = partial.places;
+        _searchError = partial.error;
+        _searchStats = partial.stats;
+      });
+    });
+    if (!mounted || seq != _searchSeq) return;
     setState(() {
       _remote = res.places;
       _searchError = res.error;

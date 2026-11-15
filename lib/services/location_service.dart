@@ -206,10 +206,10 @@ class LocationService {
     double? lat,
     double? lng,
     int limit = 12,
+    void Function(PlaceSearch partial)? onPartial,
   }) async {
     final q = query.trim();
     if (q.isEmpty) return const PlaceSearch(error: '搜索词为空');
-    // Fall back to the last known fix so results are still ranked by distance.
     lat ??= _lastLat;
     lng ??= _lastLng;
 
@@ -220,24 +220,73 @@ class LocationService {
     final stats = <String>[];
     final errors = <String>[];
 
-    // Google Places (optional): with a user-supplied key it is asked first and
-    // its hits are merged in front, because its branch data ("Sushiro 1 Utama")
-    // is what people actually expect from a maps search.
     var google = const <PlaceCandidate>[];
-    final placesKey = await SettingsStore.getPlacesKey();
-    if (placesKey.isNotEmpty) {
-      google = await _googlePlaces(q, key: placesKey, lat: lat, lng: lng,
-          stats: stats, errors: errors);
-    }
-
-    // All sources are asked in parallel: run one after another a mobile
-    // network easily burns 30s, and Overpass alone can take 15s.
+    var native = const <PlaceCandidate>[];
     var photonText = const <PlaceCandidate>[];
     var photonBrand = const <PlaceCandidate>[];
     var osmNear = const <PlaceCandidate>[];
     var osmFar = const <PlaceCandidate>[];
     var poi = const <PlaceCandidate>[];
-    final native = <PlaceCandidate>[];
+
+    /// Current picture of the search. Called after every source so the sheet can
+    /// render at 1-2s instead of waiting for the slowest (Overpass) source.
+    PlaceSearch build() {
+      var merged = _dedupe([
+        ...google,
+        ...native,
+        ...photonText,
+        ...photonBrand,
+        ...osmNear,
+        ...osmFar,
+        ...poi,
+      ]);
+      merged = _sortByRelevance(merged, brand, lat, lng);
+
+      var far = false;
+      if (lat != null && lng != null && merged.isNotEmpty) {
+        final near = merged
+            .where((c) => (c.distanceKm ?? double.infinity) <= 60)
+            .toList();
+        if (near.isNotEmpty) {
+          far = merged.length != near.length;
+          merged = near;
+        } else {
+          far = true;
+        }
+      }
+      if (merged.length > limit) merged = merged.sublist(0, limit);
+
+      final stat = stats.join(' · ');
+      return PlaceSearch(
+        places: merged,
+        farOnly: far,
+        error: merged.isEmpty
+            ? '没有结果（$stat）。可以换个词，例如「$brand${area.isEmpty ? '' : ' $area'}」。'
+            : far
+                ? '附近 60km 内没有匹配，下面是较远的结果（$stat）'
+                : '',
+        stats: stat,
+      );
+    }
+
+    var lastEmit = 0;
+    void emit() {
+      final cb = onPartial;
+      if (cb == null) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - lastEmit < 120) return;
+      lastEmit = now;
+      try {
+        cb(build());
+      } catch (_) {}
+    }
+
+    final placesKey = await SettingsStore.getPlacesKey();
+    if (placesKey.isNotEmpty) {
+      google = await _googlePlaces(q,
+          key: placesKey, lat: lat, lng: lng, stats: stats, errors: errors);
+      emit();
+    }
 
     Future<void> timed(String label, Future<List<PlaceCandidate>> call,
         void Function(List<PlaceCandidate>) keep) async {
@@ -251,25 +300,27 @@ class LocationService {
         stats.add('$label 失败($why)');
         errors.add('$label 失败($why)');
       }
+      emit();
     }
 
     final jobs = <Future<void>>[
       () async {
         try {
-          final list = await _nativeSearch(q, lat, lng);
-          native.addAll(list);
-          stats.add('系统 ${list.length}');
+          native = await _nativeSearch(q, lat, lng);
+          stats.add('系统 ${native.length}');
         } catch (_) {
           stats.add('系统 失败');
         }
+        emit();
       }(),
       timed('Photon', _photonSearch(q, lat: lat, lng: lng, limit: limit),
           (l) => photonText = l),
       timed(
-          'OpenStreetMap(附近)',
+          'OSM(附近)',
           _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: true),
           (l) => osmNear = l),
-      timed('OpenStreetMap', _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: false),
+      timed('OSM',
+          _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: false),
           (l) => osmFar = l),
       if (lat != null && lng != null)
         timed('Overpass', _overpassSearch(brand, lat: lat, lng: lng),
@@ -282,54 +333,20 @@ class LocationService {
     } else {
       photonBrand = photonText;
     }
+
     await Future.wait(jobs);
     if (lat == null || lng == null) {
       errors.add('没有当前位置，无法按距离排序');
     }
 
-    var merged = _dedupe([
-      ...google,
-      ...native,
-      ...photonText,
-      ...photonBrand,
-      ...osmNear,
-      ...osmFar,
-      ...poi,
-    ]);
-
-    // Same brand first (Google-Maps style: the shop you typed, then whatever
-    // else is near), each group ordered by distance.
-    merged = _sortByRelevance(merged, brand, lat, lng);
-
-    // Keep it local: a "nearby" list showing Singapore branches 260km away is
-    // worse than an honest "nothing nearby". Only fall back to the wide list
-    // when the nearby ring truly has nothing.
-    var far = false;
-    if (lat != null && lng != null && merged.isNotEmpty) {
-      final near = merged
-          .where((c) => (c.distanceKm ?? double.infinity) <= 60)
-          .toList();
-      if (near.isNotEmpty) {
-        far = merged.length != near.length;
-        merged = near;
-      } else {
-        far = true;
-      }
+    final result = build();
+    final cb = onPartial;
+    if (cb != null) {
+      try {
+        cb(result);
+      } catch (_) {}
     }
-
-    if (merged.length > limit) merged = merged.sublist(0, limit);
-
-    final stat = stats.join(' · ');
-    return PlaceSearch(
-      places: merged,
-      farOnly: far,
-      error: merged.isEmpty
-          ? '四个来源都没有结果（$stat）。可以换个搜索词，例如「$brand ${area.isEmpty ? '' : area}」。'
-          : far
-              ? '附近 60km 内没有匹配，下面是较远的结果（$stat）'
-              : '',
-      stats: stat,
-    );
+    return result;
   }
 
   /// Navigate with the user's preference (设置 → 默认导航 App). 'ask' hands the
@@ -615,7 +632,7 @@ class LocationService {
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           body: {'data': data},
-        ).timeout(const Duration(seconds: 20));
+        ).timeout(const Duration(seconds: 10));
         if (r.statusCode == 200) {
           resp = r;
           break;

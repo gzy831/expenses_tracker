@@ -139,6 +139,10 @@ class ParseTemplate {
   /// extracted shop.
 
   final String placeAddress;
+
+  /// Optional display name for the fixed place ("1U", "公司楼下"). When set it
+  /// is written into the record instead of the long formatted address.
+  final String placeName;
   final double? placeLat;
   final double? placeLng;
 
@@ -165,6 +169,7 @@ class ParseTemplate {
     this.ignoreTitleKeywords = const [],
     this.placeQuery = '',
     this.placeAddress = '',
+    this.placeName = '',
     this.placeLat,
     this.placeLng,
   });
@@ -249,6 +254,7 @@ class ParseTemplate {
     List<String>? ignoreTitleKeywords,
     String? placeQuery,
     String? placeAddress,
+    String? placeName,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -277,6 +283,7 @@ class ParseTemplate {
         ignoreTitleKeywords: ignoreTitleKeywords ?? this.ignoreTitleKeywords,
         placeQuery: placeQuery ?? this.placeQuery,
         placeAddress: placeAddress ?? this.placeAddress,
+        placeName: placeName ?? this.placeName,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -304,6 +311,7 @@ class ParseTemplate {
         'ignoreTitleKeywords': ignoreTitleKeywords,
         'placeQuery': placeQuery,
         'placeAddress': placeAddress,
+        'placeName': placeName,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -346,6 +354,7 @@ class ParseTemplate {
             .toList(),
         placeQuery: (j['placeQuery'] ?? '').toString(),
         placeAddress: (j['placeAddress'] ?? '').toString(),
+        placeName: (j['placeName'] ?? '').toString(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
