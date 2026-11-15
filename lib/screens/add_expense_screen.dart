@@ -914,10 +914,19 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   Expanded(
                     child: TextFormField(
                       controller: _locationCtrl,
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: '地点 / 地址',
-                        prefixIcon: Icon(Icons.place),
-                        border: OutlineInputBorder(),
+                        prefixIcon: const Icon(Icons.place),
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          tooltip: '导航（按设置里的默认地图 App）',
+                          icon: const Icon(Icons.navigation, size: 20),
+                          onPressed: () => LocationService.navigate(
+                            query: _locationCtrl.text,
+                            lat: _locationLat,
+                            lng: _locationLng,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -1264,6 +1273,7 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
   List<PlaceCandidate> _remote = [];
   String _searchError = '';
   String _searchStats = '';
+  late final TextEditingController _manualCtrl = TextEditingController();
   bool _searching = false;
   bool _loadingSaved = true;
 
@@ -1271,6 +1281,7 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
   void initState() {
     super.initState();
     _q = TextEditingController(text: widget.initialQuery);
+    _manualCtrl.text = widget.initialQuery;
     _loadSaved();
   }
 
@@ -1385,6 +1396,25 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
                 ),
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.map_outlined, size: 16),
+                    label: const Text('Google 地图搜'),
+                    onPressed: () => LocationService.openMap(query: _q.text.trim()),
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.navigation_outlined, size: 16),
+                    label: const Text('Waze 搜'),
+                    onPressed: () => LocationService.openMap(
+                        query: _q.text.trim(), app: 'waze'),
+                  ),
+                ],
+              ),
+            ),
             const Divider(height: 16),
             Expanded(
               child: _loadingSaved
@@ -1438,6 +1468,15 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                               ),
+                              trailing: IconButton(
+                                tooltip: '导航（按设置里的默认地图 App）',
+                                icon: const Icon(Icons.navigation, size: 20),
+                                onPressed: () => LocationService.navigate(
+                                  query: c.address.isEmpty ? c.name : c.address,
+                                  lat: c.lat,
+                                  lng: c.lng,
+                                ),
+                              ),
                               onTap: () => Navigator.pop(context, c),
                             ),
                         ],
@@ -1477,6 +1516,43 @@ class _PlacePickerSheetState extends State<_PlacePickerSheet> {
                               ),
                             ),
                           ),
+                        const Divider(height: 24),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _manualCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: '找不到？直接填地址',
+                                    hintText: '例如 Sushiro, 1 Utama',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () {
+                                  final v = _manualCtrl.text.trim();
+                                  if (v.isEmpty) return;
+                                  Navigator.pop(
+                                    context,
+                                    PlaceCandidate(
+                                      name: _q.text.trim().isEmpty
+                                          ? v
+                                          : _q.text.trim(),
+                                      address: v,
+                                      source: 'manual',
+                                    ),
+                                  );
+                                },
+                                child: const Text('用这个'),
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 24),
                       ],
                     ),

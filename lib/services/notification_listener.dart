@@ -35,6 +35,17 @@ class NotificationListenerBridge {
     }
   }
 
+  /// Opens the system notification-access page where the listener is granted.
+  /// After an APK update Android sometimes drops the binding, and only the user
+  /// can re-enable it (there is no programmatic grant).
+  static Future<void> openListenerSettings() async {
+    try {
+      await _state.invokeMethod('openListenerSettings');
+    } catch (_) {
+      // Nothing to do: the user can still open it from 设置 → 通知读取.
+    }
+  }
+
   /// Every launchable app on the device, as {package, label}. Used by the
   /// "which apps to capture" picker.
   static Future<List<Map<String, String>>> listLauncherApps() async {

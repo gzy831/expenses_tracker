@@ -110,6 +110,99 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     // Shop name -> candidate places near the current position.
+                    // Opens the picked place in a navigation app. Google Maps and
+                    // Waze both accept a plain search/navigate URL, so no SDK or
+                    // API key is needed for "click to navigate".
+                    // Opens the picked place in a navigation app.
+                    //   app = "ask"    -> plain geo: intent, Android shows the
+                    //                     Open-with sheet and remembers the
+                    //                     default once the user taps 始终.
+                    //   app = "google" -> Google Maps only.
+                    //   app = "waze"   -> Waze only.
+                    "openMap" -> {
+                        val query = call.argument<String>("query") ?: ""
+                        val lat = call.argument<Double>("lat")
+                        val lng = call.argument<Double>("lng")
+                        val app = call.argument<String>("app") ?: "ask"
+                        val label = java.net.URLEncoder.encode(query, "UTF-8")
+                        val hasPoint = lat != null && lng != null
+                        if (!hasPoint && query.isBlank()) {
+                            result.error("empty", "没有可导航的地址", null)
+                            return@setMethodCallHandler
+                        }
+                        fun geoIntent(): Intent {
+                            val q = if (query.isBlank()) "$lat,$lng" else query
+                            val suffix = if (label.isEmpty()) "" else "?q=$label"
+                            return Intent(
+                                Intent.ACTION_VIEW,
+                                android.net.Uri.parse("geo:$lat,$lng$suffix")
+                            )
+                        }
+                        val intent: Intent = when (app) {
+                            "google" -> {
+                                if (!hasPoint) {
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(
+                                            "https://www.google.com/maps/search/?api=1&query=$label"
+                                        )
+                                    )
+                                } else {
+                                    geoIntent().setPackage("com.google.android.apps.maps")
+                                }
+                            }
+                            "waze" -> {
+                                if (hasPoint) {
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(
+                                            "waze://?ll=$lat,$lng&navigate=yes"
+                                        )
+                                    ).setPackage("com.waze")
+                                } else {
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(
+                                            "https://waze.com/ul?q=$label&navigate=yes"
+                                        )
+                                    )
+                                }
+                            }
+                            else -> {
+                                if (!hasPoint) {
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(
+                                            "https://www.google.com/maps/search/?api=1&query=$label"
+                                        )
+                                    )
+                                } else {
+                                    geoIntent()
+                                }
+                            }
+                        }
+                        try {
+                            // "ask" carries no package filter, so Android shows
+                            // the Open-with sheet and offers 始终 for geo: links.
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            // Package-specific app missing: fall back to the
+                            // generic Open-with sheet instead of failing.
+                            try {
+                                val fallback = if (hasPoint) geoIntent() else Intent(
+                                    Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(
+                                        "https://www.google.com/maps/search/?api=1&query=$label"
+                                    )
+                                )
+                                startActivity(fallback)
+                                result.success(true)
+                            } catch (e2: Exception) {
+                                result.error("no_app", e2.message, null)
+                            }
+                        }
+                    }
                     "geocodeSearch" -> {
                         val q = call.argument<String>("query") ?: ""
                         val lat = call.argument<Double>("lat")

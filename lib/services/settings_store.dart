@@ -11,6 +11,10 @@ class SettingsStore {
   static const _kAskBeforeAdd = 'ask_before_add';
   static const _kIgnoreKeywords = 'ignore_keywords';
 
+  /// Which app 导航 should use: 'ask' (system Open-with picker, where Android
+  /// remembers the default), 'google' or 'waze'.
+  static const _kMapApp = 'map_app';
+
   /// Keywords that always mean "not an expense" (verification codes, promos).
   static const List<String> defaultIgnoreKeywords = [
     'otp',
@@ -70,6 +74,31 @@ class SettingsStore {
 
   /// When true, a notification that no template rules on is queued and the
   /// user is asked 记账 / 忽略 instead of being recorded silently.
+  /// Optional Google Places API key. Empty => the app keeps using the free
+  /// OpenStreetMap stack. Google's free tier covers ~5,000 text searches a
+  /// month, far beyond personal use.
+  static const _kPlacesKey = 'google_places_key';
+
+  static Future<String> getPlacesKey() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getString(_kPlacesKey) ?? '';
+  }
+
+  static Future<void> setPlacesKey(String value) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_kPlacesKey, value.trim());
+  }
+
+  static Future<String> getMapApp() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getString(_kMapApp) ?? 'ask';
+  }
+
+  static Future<void> setMapApp(String value) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_kMapApp, value);
+  }
+
   static Future<bool> isAskBeforeAdd() async {
     final sp = await SharedPreferences.getInstance();
     return sp.getBool(_kAskBeforeAdd) ?? true;

@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 
+import 'settings_store.dart';
+
 /// Result of a live location lookup: coordinates plus a human readable address.
 class Located {
   final double? lat;
@@ -65,7 +67,17 @@ class PlaceSearch {
 
   /// Per-source counts, always populated so an empty panel can explain itself.
   final String stats;
-  const PlaceSearch({this.places = const [], this.error = '', this.stats = ''});
+
+  /// True when every hit is outside the nearby ring, so the sheet can say so
+  /// instead of silently showing a different city.
+  final bool farOnly;
+
+  const PlaceSearch({
+    this.places = const [],
+    this.error = '',
+    this.stats = '',
+    this.farOnly = false,
+  });
 
   bool get isEmpty => places.isEmpty;
 }
@@ -192,57 +204,149 @@ class LocationService {
     final stats = <String>[];
     final errors = <String>[];
 
-    // 1) Platform geocoder.
-    final native = await _nativeSearch(q, lat, lng);
-    stats.add('系统 ${native.length}');
-    if (native.isEmpty) errors.add('系统地理编码无结果');
+    // Google Places (optional): with a user-supplied key it is asked first and
+    // its hits are merged in front, because its branch data ("Sushiro 1 Utama")
+    // is what people actually expect from a maps search.
+    var google = const <PlaceCandidate>[];
+    final placesKey = await SettingsStore.getPlacesKey();
+    if (placesKey.isNotEmpty) {
+      google = await _googlePlaces(q, key: placesKey, lat: lat, lng: lng,
+          stats: stats, errors: errors);
+    }
 
-    // 2) Photon — strong on business names, accepts a position bias. Mall
-    //    codes ("1U") poison the text query, so retry with the brand alone:
-    //    that returns every nearby branch of the same shop.
-    var photon = await _http(
-        _photonSearch(q, lat: lat, lng: lng, limit: limit), 'Photon', stats, errors);
-    if (photon.isEmpty && area.isNotEmpty) {
-      photon = await _http(
+    // All sources are asked in parallel: run one after another a mobile
+    // network easily burns 30s, and Overpass alone can take 15s.
+    var photonText = const <PlaceCandidate>[];
+    var photonBrand = const <PlaceCandidate>[];
+    var osmNear = const <PlaceCandidate>[];
+    var osmFar = const <PlaceCandidate>[];
+    var poi = const <PlaceCandidate>[];
+    final native = <PlaceCandidate>[];
+
+    Future<void> timed(String label, Future<List<PlaceCandidate>> call,
+        void Function(List<PlaceCandidate>) keep) async {
+      try {
+        final list = await call;
+        keep(list);
+        stats.add('$label ${list.length}');
+        if (list.isEmpty) errors.add('$label 无结果');
+      } catch (e) {
+        final why = _shortError(e);
+        stats.add('$label 失败($why)');
+        errors.add('$label 失败($why)');
+      }
+    }
+
+    final jobs = <Future<void>>[
+      () async {
+        try {
+          final list = await _nativeSearch(q, lat, lng);
+          native.addAll(list);
+          stats.add('系统 ${list.length}');
+        } catch (_) {
+          stats.add('系统 失败');
+        }
+      }(),
+      timed('Photon', _photonSearch(q, lat: lat, lng: lng, limit: limit),
+          (l) => photonText = l),
+      timed(
+          'OpenStreetMap(附近)',
+          _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: true),
+          (l) => osmNear = l),
+      timed('OpenStreetMap', _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: false),
+          (l) => osmFar = l),
+      if (lat != null && lng != null)
+        timed('Overpass', _overpassSearch(brand, lat: lat, lng: lng),
+            (l) => poi = l),
+    ];
+    if (area.isNotEmpty) {
+      jobs.add(timed('Photon(店名)',
           _photonSearch(brand, lat: lat, lng: lng, limit: limit),
-          'Photon(店名)', stats, errors);
-    }
-
-    // 3) Nominatim — bounded near the user first, then unbounded.
-    var osm = await _http(
-        _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: true),
-        'OpenStreetMap(附近)', stats, errors);
-    if (osm.isEmpty) {
-      osm = await _http(
-          _osmSearch(q, lat: lat, lng: lng, limit: limit, bounded: false),
-          'OpenStreetMap', stats, errors);
-    }
-
-    var merged = _dedupe([...native, ...photon, ...osm]);
-
-    // 4) Overpass — real POIs around the user. Always worth asking: it is the
-    //    only source that reliably returns mall branches ("Sushiro @ 1 Utama").
-    if (lat != null && lng != null) {
-      final poi = await _http(
-          _overpassSearch(brand, lat: lat, lng: lng), 'Overpass', stats, errors);
-      merged = _dedupe([...merged, ...poi]);
+          (l) => photonBrand = l));
     } else {
+      photonBrand = photonText;
+    }
+    await Future.wait(jobs);
+    if (lat == null || lng == null) {
       errors.add('没有当前位置，无法按距离排序');
     }
+
+    var merged = _dedupe([
+      ...google,
+      ...native,
+      ...photonText,
+      ...photonBrand,
+      ...osmNear,
+      ...osmFar,
+      ...poi,
+    ]);
 
     // Same brand first (Google-Maps style: the shop you typed, then whatever
     // else is near), each group ordered by distance.
     merged = _sortByRelevance(merged, brand, lat, lng);
+
+    // Keep it local: a "nearby" list showing Singapore branches 260km away is
+    // worse than an honest "nothing nearby". Only fall back to the wide list
+    // when the nearby ring truly has nothing.
+    var far = false;
+    if (lat != null && lng != null && merged.isNotEmpty) {
+      final near = merged
+          .where((c) => (c.distanceKm ?? double.infinity) <= 60)
+          .toList();
+      if (near.isNotEmpty) {
+        far = merged.length != near.length;
+        merged = near;
+      } else {
+        far = true;
+      }
+    }
+
     if (merged.length > limit) merged = merged.sublist(0, limit);
 
     final stat = stats.join(' · ');
     return PlaceSearch(
       places: merged,
+      farOnly: far,
       error: merged.isEmpty
           ? '四个来源都没有结果（$stat）。可以换个搜索词，例如「$brand ${area.isEmpty ? '' : area}」。'
-          : '',
+          : far
+              ? '附近 60km 内没有匹配，下面是较远的结果（$stat）'
+              : '',
       stats: stat,
     );
+  }
+
+  /// Navigate with the user's preference (设置 → 默认导航 App). 'ask' hands the
+  /// geo: intent to Android, which shows the Open-with sheet and remembers the
+  /// choice once the user taps 始终.
+  static Future<bool> navigate({
+    String? query,
+    double? lat,
+    double? lng,
+  }) async {
+    final pref = await SettingsStore.getMapApp();
+    return openMap(query: query, lat: lat, lng: lng, app: pref);
+  }
+
+  /// Opens a place in Google Maps or Waze. Works with coordinates when we have
+  /// them, otherwise with the address text; no API key or SDK involved.
+  static Future<bool> openMap({
+    String? query,
+    double? lat,
+    double? lng,
+    String app = 'google',
+  }) async {
+    try {
+      final r = await _channel.invokeMethod<bool>('openMap', {
+        'query': query ?? '',
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
+        'app': app,
+      });
+      return r ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Role of each source for the sheet footer, e.g. "Scopus 3 · Photon 0".
@@ -253,23 +357,67 @@ class LocationService {
     int limit = 12,
   }) => searchPlaces(query, lat: lat, lng: lng, limit: limit);
 
-  static Future<List<PlaceCandidate>> _http(
-    Future<List<PlaceCandidate>> call,
-    String source,
-    List<String> stats,
-    List<String> errors,
-  ) async {
+  /// Google Places API (New) Text Search. Free tier is per SKU, so personal
+  /// usage stays at $0; the key only needs the Places API enabled and should be
+  /// restricted to this app's package + signing certificate.
+  static Future<List<PlaceCandidate>> _googlePlaces(
+    String q, {
+    required String key,
+    double? lat,
+    double? lng,
+    required List<String> stats,
+    required List<String> errors,
+  }) async {
     try {
-      final list = await call;
-      stats.add('$source ${list.length}');
-      if (list.isEmpty) errors.add('$source 无结果');
+      final body = <String, dynamic>{
+        'textQuery': q,
+        'maxResultCount': 10,
+        'languageCode': 'en',
+        if (lat != null && lng != null)
+          'locationBias': {
+            'circle': {
+              'center': {'latitude': lat, 'longitude': lng},
+              'radius': 20000.0,
+            }
+          },
+      };
+      final resp = await http
+          .post(
+            Uri.parse('https://places.googleapis.com/v1/places:searchText'),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': key,
+              'X-Goog-FieldMask':
+                  'places.displayName,places.formattedAddress,places.location',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode != 200) {
+        stats.add('Google 失败(HTTP ${resp.statusCode})');
+        errors.add('Google 失败(HTTP ${resp.statusCode})');
+        return const [];
+      }
+      final data = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      final list = ((data['places'] as List?) ?? const []).map((e) {
+        final m = Map<String, dynamic>.from(e as Map);
+        final name = Map<String, dynamic>.from(m['displayName'] as Map? ?? {});
+        final loc = Map<String, dynamic>.from(m['location'] as Map? ?? {});
+        return PlaceCandidate(
+          name: (name['text'] ?? '').toString(),
+          address: (m['formattedAddress'] ?? '').toString(),
+          lat: (loc['latitude'] as num?)?.toDouble(),
+          lng: (loc['longitude'] as num?)?.toDouble(),
+          source: 'google',
+        );
+      }).toList();
+      stats.add('Google ${list.length}');
+      if (list.isEmpty) errors.add('Google 无结果');
       return list;
     } catch (e) {
-      // Keep the reason short but concrete: a socket error and an HTTP status
-      // mean very different things when something looks "empty".
       final why = _shortError(e);
-      stats.add('$source 失败($why)');
-      errors.add('$source 失败($why)');
+      stats.add('Google 失败($why)');
+      errors.add('Google 失败($why)');
       return const [];
     }
   }
@@ -423,7 +571,7 @@ class LocationService {
     if (lat == null || lng == null) return const [];
     final safe = q.replaceAll(RegExp(r'["\\]'), ' ').trim();
     if (safe.isEmpty) return const [];
-    final data = '[out:json][timeout:20];'
+    final data = '[out:json][timeout:25];'
         '('
         'node[name~"$safe",i](around:$radiusM,$lat,$lng);'
         'way[name~"$safe",i](around:$radiusM,$lat,$lng);'
@@ -437,6 +585,7 @@ class LocationService {
     for (final url in const [
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
+      'https://overpass.private.coffee/api/interpreter',
     ]) {
       try {
         final r = await http.post(
@@ -446,7 +595,7 @@ class LocationService {
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           body: {'data': data},
-        ).timeout(const Duration(seconds: 15));
+        ).timeout(const Duration(seconds: 20));
         if (r.statusCode == 200) {
           resp = r;
           break;

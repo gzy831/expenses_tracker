@@ -31,6 +31,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _onlineClassify = false;
   String _defaultPayer = '';
   String _defaultCurrency = 'RM';
+  String _mapApp = 'ask';
+  String _placesKey = '';
   Map<String, String> _userMappings = {};
   bool _askBeforeAdd = true;
   int _pendingCount = 0;
@@ -49,6 +51,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final payer = await SettingsStore.getDefaultPayer();
     final currency = await SettingsStore.getDefaultCurrency();
     final mappings = await MerchantClassifier.getUserMappings();
+    final mapApp = await SettingsStore.getMapApp();
+    final placesKey = await SettingsStore.getPlacesKey();
     final ask = await SettingsStore.isAskBeforeAdd();
     final pending = await PendingStore.count();
     if (!mounted) return;
@@ -61,6 +65,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _defaultCurrency = currency;
       _userMappings = mappings;
       _askBeforeAdd = ask;
+      _mapApp = mapApp;
+      _placesKey = placesKey;
       _pendingCount = pending;
     });
   }
@@ -176,7 +182,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  @override
+  String _mapAppLabel(String v) {
+    switch (v) {
+      case 'google':
+        return '固定用 Google 地图打开';
+      case 'waze':
+        return '固定用 Waze 打开';
+      default:
+        return '每次用系统「打开方式」选择（选过并点"始终"后 Android 会记住）';
+    }
+  }
+
+  Future<void> _editPlacesKey() async {
+    final ctrl = TextEditingController(text: _placesKey);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Google Places 密钥'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                labelText: 'API Key',
+                hintText: 'AIza…',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '在 Google Cloud 建项目 → 启用 Places API → 建密钥，'
+              '并限制为 Android 应用 com.yugan.expense_tracker（含本机签名）。'
+              '个人使用每月前 5,000 次文本搜索免费，超出才计费。留空则继续用开源数据。',
+              style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.4),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (value == null) return;
+    await SettingsStore.setPlacesKey(value);
+    setState(() => _placesKey = value.trim());
+  }
+
+  Future<void> _pickMapApp() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (value, label) in const [
+              ('ask', '每次询问（系统选择 / 可设为默认）'),
+              ('google', 'Google 地图'),
+              ('waze', 'Waze'),
+            ])
+              RadioListTile<String>(
+                value: value,
+                groupValue: _mapApp,
+                title: Text(label),
+                onChanged: (v) => Navigator.pop(ctx, v),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null) return;
+    await SettingsStore.setMapApp(chosen);
+    setState(() => _mapApp = chosen);
+  }
+
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
@@ -203,6 +287,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               isThreeLine: true,
               trailing: const Icon(Icons.chevron_right),
               onTap: _editDefaults,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.travel_explore),
+              title: const Text('Google Places 密钥（可选）'),
+              subtitle: Text(_placesKey.isEmpty
+                  ? '未设置：店名搜索用免费开源数据（OpenStreetMap）'
+                  : '已设置：店名搜索优先用 Google 的结果'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _editPlacesKey,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.navigation),
+              title: const Text('默认导航 App'),
+              subtitle: Text(_mapAppLabel(_mapApp)),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _pickMapApp,
             ),
             const Divider(),
             SwitchListTile(
