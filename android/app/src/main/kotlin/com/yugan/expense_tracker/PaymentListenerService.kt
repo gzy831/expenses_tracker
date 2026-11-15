@@ -2,6 +2,7 @@ package com.yugan.expense_tracker
 
 import android.app.Notification
 import android.content.Context
+import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import io.flutter.plugin.common.EventChannel
@@ -26,6 +27,20 @@ class PaymentListenerService : NotificationListenerService() {
         private const val PREFS = "capture_prefs"
         private const val KEY_PKGS = "pkgs"
         private const val KEY_QUEUE = "pending_queue"
+
+        /** True only while the OS actually has this listener bound. */
+        private const val KEY_CONNECTED = "listener_connected"
+
+        fun isConnected(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CONNECTED, false)
+
+        private fun setConnected(context: Context, value: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_CONNECTED, value)
+                .apply()
+        }
 
         /** How many notifications to keep while Flutter is not attached. */
         private const val QUEUE_MAX = 50
@@ -151,14 +166,26 @@ class PaymentListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         connected = this
+        setConnected(this, true)
     }
 
     override fun onListenerDisconnected() {
         if (connected === this) connected = null
+        setConnected(this, false)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        // The OS unbinds us after an app update even though the permission still
+        // reads "allowed" in Settings; that is why recording only resumed after
+        // the user toggled the switch. Track it so the UI can prompt.
+        connected = null
+        setConnected(this, false)
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         if (connected === this) connected = null
+        setConnected(this, false)
         super.onDestroy()
     }
 

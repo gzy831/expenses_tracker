@@ -38,6 +38,24 @@ class NotificationListenerBridge {
   /// Opens the system notification-access page where the listener is granted.
   /// After an APK update Android sometimes drops the binding, and only the user
   /// can re-enable it (there is no programmatic grant).
+  /// True only when the OS actually has our listener bound. Android unbinds it
+  /// after an update even though Settings still shows the permission as on.
+  static Future<bool> listenerConnected() async {
+    try {
+      final r = await _state.invokeMethod<bool>('listenerConnected');
+      return r ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Asks the system to rebind the listener (no permission prompt).
+  static Future<void> requestRebind() async {
+    try {
+      await _state.invokeMethod('requestRebindListener');
+    } catch (_) {}
+  }
+
   static Future<void> openListenerSettings() async {
     try {
       await _state.invokeMethod('openListenerSettings');

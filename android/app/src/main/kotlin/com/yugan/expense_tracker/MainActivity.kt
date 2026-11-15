@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -46,6 +47,22 @@ class MainActivity : FlutterActivity() {
                             ComponentName.unflattenFromString(it) == cn
                         } == true
                         result.success(enabled)
+                    }
+                    // Whether the OS currently keeps our listener bound.
+                    "listenerConnected" -> {
+                        result.success(PaymentListenerService.isConnected(this))
+                    }
+                    // Best-effort rebind: works when the permission is still
+                    // granted but the service was unbound (happens after an
+                    // app update). Never grants anything by itself.
+                    "requestRebindListener" -> {
+                        try {
+                            NotificationListenerService.requestRebind(
+                                ComponentName(this, PaymentListenerService::class.java)
+                            )
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
                     }
                     "openListenerSettings" -> {
                         val intent = Intent(
@@ -110,6 +127,44 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     // Shop name -> candidate places near the current position.
+                    // SHA-1 of the signing certificate, used for the
+                    // X-Android-Cert header so a Places key restricted to this
+                    // Android app still works from a plain HTTPS call.
+                    "signingSha1" -> {
+                        try {
+                            val pm = packageManager
+                            val info = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                                pm.getPackageInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pm.getPackageInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.GET_SIGNATURES
+                                )
+                            }
+                            val sigs = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                                info.signingInfo?.apkContentsSigners
+                            } else {
+                                @Suppress("DEPRECATION")
+                                info.signatures
+                            }
+                            val bytes = sigs?.firstOrNull()?.toByteArray()
+                            if (bytes == null) {
+                                result.success("")
+                            } else {
+                                val md = java.security.MessageDigest.getInstance("SHA-1")
+                                val hex = md.digest(bytes).joinToString("") {
+                                    String.format("%02X", it)
+                                }
+                                result.success(hex)
+                            }
+                        } catch (e: Exception) {
+                            result.success("")
+                        }
+                    }
                     // Opens the picked place in a navigation app. Google Maps and
                     // Waze both accept a plain search/navigate URL, so no SDK or
                     // API key is needed for "click to navigate".

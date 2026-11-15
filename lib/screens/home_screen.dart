@@ -24,6 +24,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _index = 0;
   bool _listenerMissing = false;
   bool _bannerShown = false;
+  bool _dialogShown = false;
 
   @override
   void initState() {
@@ -45,19 +46,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) _checkListener();
   }
 
-  Future<void> _checkListener() async {
+  Future<void> _checkListener({bool forcePrompt = false}) async {
     final enabled = await NotificationListenerBridge.listenerEnabled();
+    var connected =
+        enabled ? await NotificationListenerBridge.listenerConnected() : false;
+
+    // After an app update the permission still reads "allowed" but the OS has
+    // unbound the service, so nothing is captured until the user toggles it.
+    // Ask the system to rebind first; only prompt if that did not work.
+    if (enabled && !connected) {
+      await NotificationListenerBridge.requestRebind();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      connected = await NotificationListenerBridge.listenerConnected();
+    }
+
     if (!mounted) return;
-    setState(() => _listenerMissing = !enabled);
-    if (!enabled && !_bannerShown) {
+    final missing = !enabled || !connected;
+    setState(() => _listenerMissing = missing);
+
+    if (!missing) {
+      _dialogShown = false;
+      return;
+    }
+
+    if (!_dialogShown || forcePrompt) {
+      _dialogShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _showListenerDialog(enabled: enabled);
+      });
+    }
+    if (!_bannerShown) {
       _bannerShown = true;
-      // Give the first frame a moment so the messenger exists.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_listenerMissing) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             duration: const Duration(seconds: 12),
-            content: const Text('通知读取权限已关闭，记账不会自动触发'),
+            content: const Text('通知读取未连接，记账不会自动触发'),
             action: SnackBarAction(
               label: '去开启',
               onPressed: () => NotificationListenerBridge.openListenerSettings(),
@@ -66,6 +92,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       });
     }
+  }
+
+  /// Blocking prompt shown on every launch while the listener is not bound.
+  Future<void> _showListenerDialog({required bool enabled}) async {
+    final stillAllowed = enabled;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        title: const Text('先确认通知读取已连接'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              stillAllowed
+                  ? '系统里的开关还显示「允许」，但更新安装包后 Android 会把监听解绑，'
+                      '所以新通知收不到。请在系统设置里把本 App 的开关关掉、再打开一次。'
+                  : 'App 需要「通知使用权」才能自动读取付款通知。请在系统设置里为本 App 打开开关。',
+              style: const TextStyle(height: 1.5),
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              '路径：设置 → 通知 → 通知使用权（部分机型在「特殊应用权限」里）',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await NotificationListenerBridge.openListenerSettings();
+            },
+            child: const Text('打开设置'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -123,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  '通知读取已关闭，新通知不会自动记账',
+                  '通知读取未连接，新通知不会自动记账',
                   style: TextStyle(fontSize: 12),
                 ),
               ),

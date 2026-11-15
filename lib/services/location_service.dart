@@ -98,6 +98,22 @@ class LocationService {
   static double? _lastLat;
   static double? _lastLng;
 
+  /// SHA-1 of this build's signing certificate (uppercase, no colons), sent as
+  /// X-Android-Cert so a Places key restricted to the Android app is accepted.
+  static String? _signingSha1;
+
+  static Future<String> signingSha1() async {
+    final cached = _signingSha1;
+    if (cached != null) return cached;
+    try {
+      final v = await _channel.invokeMethod<String>('signingSha1') ?? '';
+      _signingSha1 = v;
+      return v;
+    } catch (_) {
+      return '';
+    }
+  }
+
   static bool get hasLastPosition => _lastLat != null && _lastLng != null;
 
   /// Returns (lat, lng). Both are null when the user denies permission, the
@@ -381,12 +397,16 @@ class LocationService {
             }
           },
       };
+      final cert = await signingSha1();
       final resp = await http
           .post(
             Uri.parse('https://places.googleapis.com/v1/places:searchText'),
             headers: {
               'Content-Type': 'application/json',
               'X-Goog-Api-Key': key,
+              // Required when the key is restricted to this Android app.
+              if (cert.isNotEmpty) 'X-Android-Package': 'com.yugan.expense_tracker',
+              if (cert.isNotEmpty) 'X-Android-Cert': cert,
               'X-Goog-FieldMask':
                   'places.displayName,places.formattedAddress,places.location',
             },
