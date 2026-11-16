@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
+import android.os.Build
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import io.flutter.embedding.android.FlutterActivity
@@ -64,11 +65,39 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    // Jumps straight to THIS app's notification-access page
+                    // (Android 11+ has a per-app screen); older versions fall
+                    // back to the list of apps that can read notifications.
                     "openListenerSettings" -> {
-                        val intent = Intent(
-                            "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
-                        )
-                        startActivity(intent)
+                        val component =
+                            ComponentName(this, PaymentListenerService::class.java)
+                        var opened = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            try {
+                                val detail = Intent(
+                                    "android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS"
+                                ).apply {
+                                    putExtra(
+                                        "android.settings.extra_notification_listener_component_name",
+                                        component.flattenToString()
+                                    )
+                                }
+                                startActivity(detail)
+                                opened = true
+                            } catch (_: Exception) {
+                                opened = false
+                            }
+                        }
+                        if (!opened) {
+                            try {
+                                startActivity(
+                                    Intent(
+                                        "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
+                                    )
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
                         result.success(null)
                     }
                     // Returns every launchable app so the user can pick which

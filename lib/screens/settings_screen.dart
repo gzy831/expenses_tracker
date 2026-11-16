@@ -77,7 +77,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openListenerSettings() async {
-    await _state.invokeMethod('openListenerSettings');
+    try {
+      await _state.invokeMethod('openListenerSettings');
+    } catch (_) {
+      // Older builds fall back to the system list; nothing else to do.
+    }
+    // The switch is flipped outside the app, so refresh when coming back.
+    Future.delayed(const Duration(seconds: 2), () {
+      if (mounted) _recheckAndRebind();
+    });
+  }
+
+  /// Re-asks the OS to bind the listener (an app update can leave it unbound).
+  Future<void> _recheckAndRebind() async {
+    await NotificationListenerBridge.requestRebind();
+    await Future.delayed(const Duration(milliseconds: 700));
+    await _load();
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已重新检查通知使用权状态')));
+    }
   }
 
   Future<void> _toggleAuto(bool v) async {
@@ -587,13 +606,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : '需要在系统设置中允许本 App 读取通知，才能自动记录付款。',
                 style: const TextStyle(fontSize: 13, color: Colors.grey),
               ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: _openListenerSettings,
-                icon: const Icon(Icons.settings),
-                label: Text(halfOn ? '去设置里重新开启' : '去开启通知使用权'),
-              ),
             ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: _openListenerSettings,
+                  icon: const Icon(Icons.settings),
+                  label: Text(ok
+                      ? '打开通知使用权设置'
+                      : halfOn
+                          ? '去设置里重新开启'
+                          : '去开启通知使用权'),
+                ),
+                if (ok) ...[
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: _recheckAndRebind,
+                    child: const Text('重新连接'),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text('快捷方式直接跳到「本 App 的通知使用权」页面，不用在系统列表里找。',
+                style: TextStyle(fontSize: 11, color: Colors.grey)),
           ],
         ),
       ),

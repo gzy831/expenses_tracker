@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../models/expense.dart';
 import '../services/expense_parser.dart';
+import '../services/catalog_store.dart';
 import '../services/location_service.dart';
 import '../services/parse_template_store.dart';
 import '../services/payment_accounts.dart';
@@ -64,8 +65,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   void initState() {
     super.initState();
     final e = widget.existing;
-    _sampleCtrl =
-        TextEditingController(text: e?.sampleText ?? widget.initialSample ?? '');
+    // When the editor is opened from a fresh notification (scan page / record),
+    // that notification is the sample — otherwise the old one would be shown
+    // and the new shop / card could never be added to the lists.
+    final incoming = widget.initialSample?.trim() ?? '';
+    final sample = incoming.isNotEmpty ? incoming : (e?.sampleText ?? '');
+    _sampleCtrl = TextEditingController(text: sample);
     _ignoreBodyCtrl = TextEditingController(
         text: (e?.ignoreBodyKeywords ?? const []).join(', '));
     _ignoreTitleCtrl = TextEditingController(
@@ -294,7 +299,38 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     return _preview()?.address.trim() ?? '';
   }
 
+  static const _kNewCategory = '__new_category__';
+  static const _kNewAccount = '__new_account__';
+
+  /// Small one-field dialog used by the lists ("新增分类 / 新增子分类").
+  Future<String?> _promptText(BuildContext context, String title) async {
+    final ctrl = TextEditingController();
+    final r = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入名称'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return r;
+  }
+
   Future<void> _addShop({ShopEntry? editing}) async {
+    final catalog = await CatalogStore.getCategories();
+    final prefSubs = await CatalogStore.subsFor(editing?.category ?? '');
+    if (!mounted) return;
     final shop = _shopGuess();
     final place = _placeGuess();
     final initialQuery =
@@ -313,6 +349,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         var busy = false;
         var searched = false;
         var cat = editing?.category ?? '';
+        var cats = catalog;
+        var subs = prefSubs;
         double? lat = editing?.lat;
         double? lng = editing?.lng;
         int? pickedIndex;
@@ -487,27 +525,92 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                     ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
-                      initialValue: cat.isEmpty ? null : cat,
+                      initialValue: cats.contains(cat) ? cat : null,
                       isExpanded: true,
                       decoration: const InputDecoration(
-                        labelText: '分类（可选）',
+                        labelText: '分类（可选，可新增）',
                         border: OutlineInputBorder(),
                         isDense: true,
                       ),
                       items: [
-                        for (final c in ExpenseCategory.all)
+                        for (final c in cats)
                           DropdownMenuItem(value: c, child: Text(c)),
+                        const DropdownMenuItem(
+                          value: _kNewCategory,
+                          child: Text('＋ 新增分类'),
+                        ),
                       ],
-                      onChanged: (v) => setLocal(() => cat = v ?? ''),
+                      onChanged: (v) async {
+                        if (v == _kNewCategory) {
+                          final name = await _promptText(ctx2, '新增分类');
+                          if (name == null || name.isEmpty) return;
+                          await CatalogStore.addCategory(name);
+                          final list = await CatalogStore.getCategories();
+                          final subsOf = await CatalogStore.subsFor(name);
+                          setLocal(() {
+                            cats = list;
+                            cat = name;
+                            subs = subsOf;
+                          });
+                          return;
+                        }
+                        final subsOf =
+                            v == null ? <String>[] : await CatalogStore.subsFor(v);
+                        setLocal(() {
+                          cat = v ?? '';
+                          subs = subsOf;
+                        });
+                      },
                     ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: sub,
-                      decoration: const InputDecoration(
-                        labelText: '子分类（可选，如 午餐 / 咖啡）',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                    if (subs.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final x in subs)
+                            ChoiceChip(
+                              label: Text(x, style: const TextStyle(fontSize: 11)),
+                              selected: sub.text == x,
+                              onSelected: (_) => setLocal(() => sub.text = x),
+                            ),
+                        ],
                       ),
+                    ],
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: sub,
+                            decoration: const InputDecoration(
+                              labelText: '子分类（可选，如 午餐 / 咖啡）',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '新增子分类',
+                          icon: const Icon(Icons.add_circle_outline, size: 20),
+                          onPressed: () async {
+                            final name = await _promptText(ctx2, '新增子分类');
+                            if (name == null || name.isEmpty) return;
+                            if (cat.isEmpty) {
+                              // A sub-category always belongs to a category.
+                              await CatalogStore.addCategory('其他');
+                              final list = await CatalogStore.getCategories();
+                              setLocal(() => cats = list);
+                              cat = '其他';
+                            }
+                            await CatalogStore.addSubCategory(cat, name);
+                            final subsOf = await CatalogStore.subsFor(cat);
+                            setLocal(() {
+                              subs = subsOf;
+                              sub.text = name;
+                            });
+                          },
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -602,8 +705,23 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                         child: Text('${a.category} · ${a.display}',
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                       ),
+                    const DropdownMenuItem(
+                      value: _kNewAccount,
+                      child: Text('＋ 新建付款方式'),
+                    ),
                   ],
-                  onChanged: (v) => setLocal(() => accountId = v ?? ''),
+                  onChanged: (v) async {
+                    if (v == _kNewAccount) {
+                      final draft = await showPaymentAccountDialog(ctx2);
+                      if (draft == null) return;
+                      final created = await savePaymentAccount(draft);
+                      if (!mounted) return;
+                      setState(() => _allAccounts = [..._allAccounts, created]);
+                      setLocal(() => accountId = created.id);
+                      return;
+                    }
+                    setLocal(() => accountId = v ?? '');
+                  },
                 ),
               ],
             ),
