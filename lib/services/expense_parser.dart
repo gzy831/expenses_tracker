@@ -94,20 +94,44 @@ class ExpenseParser {
     return '';
   }
 
-  /// Reads one notification by structure instead of by fixed words: the shop is
-  /// whatever sits before the amount (minus a "-branch" suffix), the branch is
-  /// after the dash, and the card is whatever follows "with". This is what makes
-  /// one template cover SUSHIRO-1U, MCDONALDS-KT DAMANS, AEON-BANDAR UTAMA ...
-  static ParsedExpense? parseStructured(String title, String text) {
+  /// Reads a notification by the app's own structure. The structure is not
+  /// universal: each app's template says where the shop, the branch and the
+  /// card live ("before the amount", "after '-'", "after 'with'"), because one
+  /// app writes "SHOP-BRANCH 12.00 with CARD" and another writes
+  /// "RM 12.00 paid to SHOP using CARD".
+  static ParsedExpense? parseStructured(
+    String title,
+    String text, {
+    String shopFrom = 'amountBefore',
+    String placeFrom = 'dash',
+    String paymentFrom = 'after:with',
+  }) {
     final body = text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
     // The title is usually the app name ("Wallet"); only fall back to it when
     // the body itself carries no amount.
-    final fromBody = _structureFrom(body);
+    final fromBody = _structureFrom(body, shopFrom, placeFrom, paymentFrom);
     if (fromBody != null) return fromBody;
-    return _structureFrom('$title $body'.trim());
+    return _structureFrom('$title $body'.trim(), shopFrom, placeFrom, paymentFrom);
   }
 
-  static ParsedExpense? _structureFrom(String raw) {
+  /// `after:<word>` -> word, anything else -> null.
+  static String? anchorWord(String spec) {
+    final s = spec.trim();
+    if (!s.toLowerCase().startsWith('after:')) return null;
+    final w = s.substring(6).trim();
+    return w.isEmpty ? null : w;
+  }
+
+  static String _cutAnchor(String raw, String word) {
+    final idx = raw.toLowerCase().lastIndexOf(word.toLowerCase());
+    if (idx < 0) return raw;
+    var out = raw.substring(idx + word.length);
+    out = out.replaceAll(RegExp(r'^[\s:\-–—]+'), '').trim();
+    return out;
+  }
+
+  static ParsedExpense? _structureFrom(
+      String raw, String shopFrom, String placeFrom, String paymentFrom) {
     if (raw.isEmpty) return null;
     final m = _currencyAmount.firstMatch(raw) ?? _bareDecimal.firstMatch(raw);
     if (m == null) return null;
@@ -117,31 +141,65 @@ class ExpenseParser {
 
     final marker = _currencyMarker.firstMatch(m.group(0) ?? '');
     final currency = _currencyCode(marker?.group(1) ?? '');
+    final lower = raw.toLowerCase();
 
-    var before = raw.substring(0, m.start).trim();
-    // Drop a trailing currency marker and any separator left over from it.
-    before = before
+    // Card: everything after its anchor word.
+    var payment = '';
+    var payStart = -1;
+    final paymentWord = anchorWord(paymentFrom);
+    if (paymentWord != null) {
+      final i = lower.indexOf(paymentWord.toLowerCase(), m.end);
+      if (i >= 0) {
+        payStart = i;
+        payment = raw.substring(i + paymentWord.length);
+        payment = payment.replaceAll(RegExp(r'^[\s:\-–—]+'), '');
+        payment = payment.split(RegExp(r'[,;|]')).first.trim();
+      }
+    }
+
+    final placeWord = anchorWord(placeFrom);
+    final shopWord = anchorWord(shopFrom);
+
+    var segStart = 0;
+    var segEnd = raw.length;
+    if (shopWord != null) {
+      // The shop sits after a keyword ("paid to ..."), so the segment starts
+      // there and stops where the branch or the card begins.
+      final i = lower.indexOf(shopWord.toLowerCase());
+      if (i >= 0) segStart = i + shopWord.length;
+      if (payStart >= 0) segEnd = payStart;
+    } else {
+      // The shop sits before the amount; the currency marker ends it.
+      segEnd = m.start;
+    }
+
+    var shopSeg = raw.substring(segStart, segEnd);
+    shopSeg = shopSeg
+        .replaceAll(RegExp(r'^[\s:\-–—]+'), '')
         .replaceAll(RegExp(
             r'(RM|MYR|S\$|SGD|US\$|USD|HKD|THB|IDR|PHP|VND|CNY|RMB|¥|€|£|\$)\s*$',
             caseSensitive: false),
             '')
         .trim();
-    before = before.replaceAll(RegExp(r'[\s\-–—:|•,*]+$'), '').trim();
+    shopSeg = shopSeg.replaceAll(RegExp(r'[\s\-–—:|•,*]+$'), '').trim();
 
-    var shop = before;
+    var shop = shopSeg;
     var place = '';
-    final sep = RegExp(r'\s*[-–—@]\s*').firstMatch(before);
-    if (sep != null && sep.start > 0) {
-      shop = before.substring(0, sep.start).trim();
-      place = before.substring(sep.end).trim();
+    if (placeWord != null) {
+      final j = shopSeg.toLowerCase().lastIndexOf(placeWord.toLowerCase());
+      if (j >= 0) {
+        shop = shopSeg.substring(0, j).trim();
+        place = shopSeg.substring(j + placeWord.length).trim();
+        place = place.replaceAll(RegExp(r'^[\s:\-–—]+'), '').trim();
+      }
+    } else if (placeFrom.trim() == 'dash') {
+      final sep = RegExp(r'\s*[-–—@]\s*').firstMatch(shopSeg);
+      if (sep != null && sep.start > 0) {
+        shop = shopSeg.substring(0, sep.start).trim();
+        place = shopSeg.substring(sep.end).trim();
+      }
     }
-
-    final rest = raw.substring(m.end);
-    final payMatch = RegExp(
-            r'(?:with|via|using|paid with)\s+([^,;|]+)',
-            caseSensitive: false)
-        .firstMatch(rest);
-    final payment = (payMatch?.group(1) ?? '').trim();
+    shop = shop.replaceAll(RegExp(r'[\s\-–—:|•,*]+$'), '').trim();
 
     return ParsedExpense(
       amount: amount,
@@ -200,10 +258,31 @@ class ExpenseParser {
   }) async {
     ParsedExpense? base;
     final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
+    if (tpl == null) {
+      // No rule for this app yet: reuse the structure of a template whose
+      // anchors all appear here (merchant and card lists stay with their own
+      // app, only the field positions are borrowed).
+      final donor = await ParseTemplateStore.structureDonor(title, text);
+      if (donor != null) {
+        base = parseStructured(
+          title,
+          text,
+          shopFrom: donor.shopFrom,
+          placeFrom: donor.placeFrom,
+          paymentFrom: donor.paymentFrom,
+        );
+      }
+    }
     if (tpl != null) {
       try {
         if (tpl.generic) {
-          final st = parseStructured(title, text);
+          final st = parseStructured(
+            title,
+            text,
+            shopFrom: tpl.shopFrom,
+            placeFrom: tpl.placeFrom,
+            paymentFrom: tpl.paymentFrom,
+          );
           if (st != null) {
             // Template pins only what it should pin; the rest is positional.
             final rawAll = '$title $text';
@@ -234,6 +313,8 @@ class ExpenseParser {
               address: (hit?.address.trim().isNotEmpty ?? false)
                   ? hit!.address.trim()
                   : st.address,
+              lat: hit?.lat ?? st.lat,
+              lng: hit?.lng ?? st.lng,
             );
           }
         }

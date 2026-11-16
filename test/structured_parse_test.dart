@@ -41,4 +41,40 @@ void main() {
           card: 'Maybank Visa 2 Gold Card ••2607');
     });
   });
+
+  group('per-app structure anchors', () {
+    test('wallet defaults keep working', () {
+      final p = ExpenseParser.parseStructured(
+          '', 'SUSHIRO-1U MYR119.00 with Maybank Visa 2 Gold Card \u20222607');
+      expect(p!.shop, 'SUSHIRO');
+      expect(p.address, '1U');
+      expect(p.paymentMethod, 'Maybank Visa 2 Gold Card \u20222607');
+    });
+
+    test('a different app can place the shop after a keyword', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        'RM 12.00 paid to KFC using Maybank Visa \u20225730',
+        shopFrom: 'after:to',
+        placeFrom: '',
+        paymentFrom: 'after:using',
+      );
+      expect(p!.amount, 12.0);
+      expect(p.shop, 'KFC');
+      expect(p.address, '');
+      expect(p.paymentMethod, 'Maybank Visa \u20225730');
+    });
+
+    test('place after a keyword instead of a dash', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        'RM 21.50 paid to TeaLive at Sunway Pyramid with Maybank Card',
+        shopFrom: 'after:to',
+        placeFrom: 'after:at',
+        paymentFrom: 'after:with',
+      );
+      expect(p!.shop, 'TeaLive');
+      expect(p.address, 'Sunway Pyramid');
+    });
+  });
 }

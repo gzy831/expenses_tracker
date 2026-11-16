@@ -1,20 +1,19 @@
 import 'package:flutter/material.dart';
 
 import '../models/expense.dart';
+import '../services/expense_parser.dart';
+import '../services/location_service.dart';
 import '../services/parse_template_store.dart';
 import '../services/payment_accounts.dart';
 import '../widgets/payment_account_dialog.dart';
 
 /// Editor for one app's rules. Per app there are exactly two templates:
 ///
-///   * **记账** — the notification *structure* is fixed (money, shop, branch and
-///     card are read by position), while shop / address / category / sub-class
-///     are learned per merchant and grow over time.
+///   * **记账** — the app's *structure* is defined once by tapping a real
+///     notification (shop / branch / card), so every notification written the
+///     same way reuses it. Shop names, addresses, categories and accounts are
+///     lists that keep growing.
 ///   * **忽略** — only two keyword lists (body / title). Nothing else.
-///
-/// There is deliberately no per-notification "which word is the shop" chore
-/// here: the structure answers that, and the lists only add what the structure
-/// cannot know (a nicer name, a category, an account).
 class TemplateEditScreen extends StatefulWidget {
   const TemplateEditScreen({
     super.key,
@@ -38,6 +37,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _subCtrl;
   late final TextEditingController _ignoreBodyCtrl;
   late final TextEditingController _ignoreTitleCtrl;
+  late final TextEditingController _shopFromCtrl;
+  late final TextEditingController _placeFromCtrl;
+  late final TextEditingController _paymentFromCtrl;
 
   String _pkg = '';
   bool _ignore = false;
@@ -46,6 +48,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   List<ShopEntry> _shops = [];
   List<PaymentRule> _accounts = [];
   List<PaymentAccount> _allAccounts = [];
+
+  /// Which field the next tap annotates: 2 = shop, 3 = branch, 4 = card.
+  int _mode = 2;
+  final Map<int, TextSpanRange> _spans = {};
 
   @override
   void initState() {
@@ -58,6 +64,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         text: (e?.ignoreBodyKeywords ?? const []).join(', '));
     _ignoreTitleCtrl = TextEditingController(
         text: (e?.ignoreTitleKeywords ?? const []).join(', '));
+    _shopFromCtrl = TextEditingController(
+        text: e?.shopFrom ?? 'amountBefore');
+    _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? 'dash');
+    _paymentFromCtrl =
+        TextEditingController(text: e?.paymentFrom ?? 'after:with');
     _pkg = e?.package ?? widget.initialPackage ?? '';
     _ignore = e?.ignore ?? false;
     _category = _ignore ? '' : (e?.category ?? '');
@@ -75,10 +86,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   @override
   void dispose() {
-    _sampleCtrl.dispose();
-    _subCtrl.dispose();
-    _ignoreBodyCtrl.dispose();
-    _ignoreTitleCtrl.dispose();
+    for (final c in [
+      _sampleCtrl,
+      _subCtrl,
+      _ignoreBodyCtrl,
+      _ignoreTitleCtrl,
+      _shopFromCtrl,
+      _placeFromCtrl,
+      _paymentFromCtrl,
+    ]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -101,16 +119,84 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     });
   }
 
-  /// Tapping a word in the sample is how lists get built — no typing.
+  /// The word right before [start] — "with", "to", "paid" ... That word is what
+  /// makes a structure reusable: it is the anchor another notification of the
+  /// same app will also carry.
+  String? _wordBefore(int start) {
+    final head = _sampleCtrl.text.substring(0, start);
+    final m = RegExp(r'[A-Za-z][A-Za-z ]{0,14}?\s*[:=]?\s*$').firstMatch(head);
+    final w = (m?.group(0) ?? '').trim();
+    if (w.isEmpty) return null;
+    if (double.tryParse(w) != null) return null;
+    return w;
+  }
+
+  /// Turns the tapped fragments into a per-app structure. Tapping is the only
+  /// input: the code reads the surroundings of what was tapped.
+  void _recomputeAnchors() {
+    final sample = _sampleCtrl.text;
+    final shop = _spans[2];
+    final place = _spans[3];
+    final pay = _spans[4];
+
+    if (shop != null) {
+      final w = _wordBefore(shop.start);
+      _shopFromCtrl.text = (w != null && w.length <= 20) ? 'after:$w' : 'amountBefore';
+    }
+    if (place != null) {
+      final between = shop != null && shop.end <= place.start
+          ? sample.substring(shop.end, place.start)
+          : sample.substring(0, place.start);
+      if (between.contains('-') || between.contains('–')) {
+        _placeFromCtrl.text = 'dash';
+      } else {
+        final w = _wordBefore(place.start);
+        _placeFromCtrl.text = (w != null && w.length <= 20 && w != 'dash')
+            ? 'after:$w'
+            : 'dash';
+      }
+    }
+    if (pay != null) {
+      final w = _wordBefore(pay.start);
+      if (w != null && w.length <= 20) _paymentFromCtrl.text = 'after:$w';
+    }
+    setState(() {});
+  }
+
   void _onTapToken(TemplateToken t) {
     if (_ignore) {
       _toggleKeyword(_ignoreBodyCtrl, t.text);
-    } else {
-      _addShop(prefill: t.text);
+      return;
     }
+    if (_mode < 2) return; // amount / currency are detected automatically
+    setState(() {
+      final cur = _spans[_mode];
+      if (cur != null && cur.containsToken(t)) {
+        _spans.remove(_mode);
+      } else {
+        _spans[_mode] = TextSpanRange(t.start, t.end);
+      }
+    });
+    _recomputeAnchors();
   }
 
+  ParsedExpense? _preview() => ExpenseParser.parseStructured(
+        '',
+        _sampleCtrl.text,
+        shopFrom: _shopFromCtrl.text.trim(),
+        placeFrom: _placeFromCtrl.text.trim(),
+        paymentFrom: _paymentFromCtrl.text.trim(),
+      );
+
   Future<void> _addShop({String prefill = ''}) async {
+    final guess = _preview();
+    // The branch the structure just extracted is the best hint for the search:
+    // "SUSHIRO" + "1U" finds the real shop name far better than either alone.
+    final query0 = [prefill, guess?.address ?? '', guess?.shop == prefill ? '' : '']
+        .where((e) => e.trim().isNotEmpty)
+        .join(' ')
+        .trim();
+
     final result = await showDialog<ShopEntry>(
       context: context,
       builder: (ctx) {
@@ -118,68 +204,170 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         final name = TextEditingController();
         final address = TextEditingController();
         final sub = TextEditingController();
+        final search = TextEditingController(text: query0);
+        var found = <PlaceCandidate>[];
+        var stats = '';
+        var busy = false;
         var cat = '';
+        double? lat;
+        double? lng;
+
+        Future<void> runSearch(StateSetter setLocal) async {
+          final q = search.text.trim();
+          if (q.isEmpty) return;
+          setLocal(() {
+            busy = true;
+            found = [];
+            stats = '搜索中…';
+          });
+          await LocationService.searchPlaces(
+            q,
+            onPartial: (p) {
+              if (!ctx.mounted) return;
+              setLocal(() {
+                found = p.places;
+                stats = p.stats.isNotEmpty ? p.stats : p.error;
+              });
+            },
+          );
+          if (!ctx.mounted) return;
+          setLocal(() => busy = false);
+        }
+
         return StatefulBuilder(
           builder: (ctx2, setLocal) => AlertDialog(
             title: const Text('这个店名记成什么'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: match,
-                    decoration: const InputDecoration(
-                      labelText: '通知里的写法（匹配用）',
-                      hintText: 'SUSHIRO',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: match,
+                      decoration: const InputDecoration(
+                        labelText: '通知里的写法（匹配用）',
+                        hintText: 'SUSHIRO',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: name,
-                    decoration: InputDecoration(
-                      labelText: '记录里的店名',
-                      hintText: 'Sushiro 1 Utama',
-                      helperText: '留空就用上面的写法',
-                      border: const OutlineInputBorder(),
-                      isDense: true,
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: search,
+                            decoration: const InputDecoration(
+                              labelText: '按店名 + 地点搜真实店名',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onSubmitted: (_) => runSearch(setLocal),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '搜索',
+                          icon: busy
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2))
+                              : const Icon(Icons.search),
+                          onPressed: busy ? null : () => runSearch(setLocal),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: address,
-                    decoration: const InputDecoration(
-                      labelText: '地址（可选）',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    if (stats.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(stats,
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.grey)),
+                      ),
+                    if (found.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 220),
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: [
+                            for (final p in found)
+                              ListTile(
+                                dense: true,
+                                leading: const Icon(Icons.place,
+                                    size: 18, color: Colors.teal),
+                                title: Text(p.name,
+                                    style: const TextStyle(fontSize: 13)),
+                                subtitle: Text(
+                                  [
+                                    if (p.address.isNotEmpty) p.address,
+                                    if (p.distanceKm != null)
+                                      '${p.distanceKm!.toStringAsFixed(1)} km',
+                                  ].join(' · '),
+                                  style: const TextStyle(fontSize: 10),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => setLocal(() {
+                                  name.text = p.name;
+                                  address.text = p.address.isNotEmpty
+                                      ? p.address
+                                      : p.name;
+                                  lat = p.lat;
+                                  lng = p.lng;
+                                }),
+                              ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: name,
+                      decoration: const InputDecoration(
+                        labelText: '记录里的店名',
+                        hintText: 'Sushiro 1 Utama',
+                        helperText: '留空就用上面的写法',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: cat.isEmpty ? null : cat,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: '分类',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: address,
+                      decoration: const InputDecoration(
+                        labelText: '地址（可留空，之后点搜索补上）',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
                     ),
-                    items: [
-                      for (final c in ExpenseCategory.all)
-                        DropdownMenuItem(value: c, child: Text(c)),
-                    ],
-                    onChanged: (v) => setLocal(() => cat = v ?? ''),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: sub,
-                    decoration: const InputDecoration(
-                      labelText: '子分类（可选）',
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: cat.isEmpty ? null : cat,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: '分类',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final c in ExpenseCategory.all)
+                          DropdownMenuItem(value: c, child: Text(c)),
+                      ],
+                      onChanged: (v) => setLocal(() => cat = v ?? ''),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: sub,
+                      decoration: const InputDecoration(
+                        labelText: '子分类（可选）',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             actions: [
@@ -194,6 +382,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                     address: address.text.trim(),
                     category: cat,
                     subCategory: sub.text.trim(),
+                    lat: lat,
+                    lng: lng,
                   ),
                 ),
                 child: const Text('保存'),
@@ -222,7 +412,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       context: context,
       builder: (ctx) {
         final trigger = TextEditingController(
-            text: prefill.isEmpty ? _guessCardText() : prefill);
+            text: prefill.isEmpty ? (_preview()?.paymentMethod ?? '') : prefill);
         var accountId = _allAccounts.first.id;
         return StatefulBuilder(
           builder: (ctx2, setLocal) => AlertDialog(
@@ -285,12 +475,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     });
   }
 
-  String _guessCardText() {
-    final m = RegExp(r'(?:with|via|using)\s+([^,;|]+)', caseSensitive: false)
-        .firstMatch(_sampleCtrl.text);
-    return (m?.group(1) ?? '').trim();
-  }
-
   Future<void> _addAccount() async {
     final draft = await showPaymentAccountDialog(context);
     if (draft == null) return;
@@ -316,16 +500,19 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         subCategory: _ignore ? '' : _subCtrl.text.trim(),
         currency: _currency,
         ignore: _ignore,
-        // A recording template always works from the structure, never from
-        // words that only fit one merchant.
         generic: !_ignore,
         shops: _ignore ? const [] : _shops,
         paymentRules: _ignore ? const [] : _accounts,
+        shopFrom: _shopFromCtrl.text.trim(),
+        placeFrom: _placeFromCtrl.text.trim(),
+        paymentFrom: _paymentFromCtrl.text.trim(),
         ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
         ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
       ),
     );
   }
+
+  // ---- UI -----------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -378,8 +565,15 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               border: OutlineInputBorder(),
               alignLabelWithHint: true,
             ),
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) {
+              _spans.clear();
+              setState(() {});
+            },
           ),
+          if (!_ignore) ...[
+            const SizedBox(height: 10),
+            _modeChips(),
+          ],
           const SizedBox(height: 8),
           _tokenCanvas(tokens),
           Padding(
@@ -387,7 +581,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             child: Text(
               _ignore
                   ? '点一下词就加入「正文关键词」，再点一次移除。'
-                  : '点一下店名，就把这个写法建成一条规则。',
+                  : '先选下面一个字段，再点原文里属于它的那段词；地点/付款会自动取它前面的关键词。',
               style: const TextStyle(fontSize: 11, color: Colors.grey),
             ),
           ),
@@ -455,11 +649,50 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     );
   }
 
+  Widget _modeChips() {
+    Widget chip(int mode, String label, Color color, IconData icon) {
+      final on = _mode == mode;
+      final span = _spans[mode];
+      final picked = span?.slice(_sampleCtrl.text) ?? '';
+      return FilterChip(
+        avatar: Icon(icon, size: 14, color: on ? Colors.white : color),
+        label: Text(
+          picked.isEmpty ? label : '$label「$picked」',
+          style: TextStyle(
+            fontSize: 12,
+            color: on ? Colors.white : null,
+          ),
+        ),
+        selected: on,
+        selectedColor: color,
+        onSelected: (_) => setState(() => _mode = mode),
+      );
+    }
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        chip(2, '店名', Colors.orange, Icons.storefront),
+        chip(3, '地点', Colors.teal, Icons.place),
+        chip(4, '付款方式', Colors.purple, Icons.credit_card),
+      ],
+    );
+  }
+
   Widget _tokenCanvas(List<TemplateToken> tokens) {
     if (tokens.isEmpty) {
       return const Text('粘贴一条通知后，这里会显示可点的词。',
           style: TextStyle(fontSize: 11, color: Colors.grey));
     }
+    Color colorOf(TemplateToken t) {
+      if (_ignore) return Colors.teal;
+      if (_spans[2]?.containsToken(t) ?? false) return Colors.orange;
+      if (_spans[3]?.containsToken(t) ?? false) return Colors.teal;
+      if (_spans[4]?.containsToken(t) ?? false) return Colors.purple;
+      return Colors.grey;
+    }
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(10),
@@ -478,7 +711,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
                 decoration: BoxDecoration(
-                  color: Colors.teal.withValues(alpha: 0.08),
+                  color: colorOf(t).withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(t.text, style: const TextStyle(fontSize: 13)),
@@ -490,30 +723,106 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   Widget _structureCard() {
+    final p = _preview();
+    final rows = <String>[
+      if (p?.amount != null) '金额 ${p!.currency} ${p.amount!.toStringAsFixed(2)}',
+      if (p != null && p.shop.isNotEmpty) '店名 ${p.shop}',
+      if (p != null && p.address.isNotEmpty) '地点 ${p.address}',
+      if (p != null && p.paymentMethod.isNotEmpty) '付款方式 ${p.paymentMethod}',
+    ];
     return Card(
       color: Colors.teal.withValues(alpha: 0.06),
-      child: const Padding(
-        padding: EdgeInsets.all(12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              children: [
+              children: const [
                 Icon(Icons.auto_awesome, size: 16, color: Colors.teal),
                 SizedBox(width: 6),
-                Text('这个 App 的通知结构',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                Text('这个 App 的解析结构',
+                    style:
+                        TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               ],
             ),
-            SizedBox(height: 8),
-            Text(
-              '金额：货币 + 数字\n'
-              '店名：金额前面那段\n'
-              '地点：店名里「-」后面\n'
-              '付款方式：「with」后面到结尾\n\n'
-              '同一结构的新通知自动套用，店名变了也不用重建模板；'
-              '要改写店名 / 分类 / 账户，只往下面的清单里加一条即可。',
-              style: TextStyle(fontSize: 11, height: 1.5),
+            const SizedBox(height: 6),
+            const Text(
+              '金额和货币自动识别（货币 + 数字）。下面三行说明其余字段怎么取，'
+              '点原文的词会自动填好，也可以手改。',
+              style: TextStyle(fontSize: 11, height: 1.4),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _shopFromCtrl,
+              decoration: InputDecoration(
+                labelText: '店名从哪取',
+                helperText: 'amountBefore = 金额前面那段；after:to = 「to」后面',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.undo, size: 16),
+                  tooltip: '恢复默认',
+                  onPressed: () => setState(
+                      () => _shopFromCtrl.text = 'amountBefore'),
+                ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _placeFromCtrl,
+              decoration: InputDecoration(
+                labelText: '地点从哪取',
+                helperText: 'dash = 店名里「-」后面；after:at = 「at」后面；留空=没有地点',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.undo, size: 16),
+                  tooltip: '恢复默认',
+                  onPressed: () => setState(() => _placeFromCtrl.text = 'dash'),
+                ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _paymentFromCtrl,
+              decoration: InputDecoration(
+                labelText: '付款方式从哪取',
+                helperText: 'after:with = 「with」后面；after:using = 「using」后面',
+                border: const OutlineInputBorder(),
+                isDense: true,
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.undo, size: 16),
+                  tooltip: '恢复默认',
+                  onPressed: () =>
+                      setState(() => _paymentFromCtrl.text = 'after:with'),
+                ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: Colors.teal.shade200),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('用这条通知试解析：',
+                      style: TextStyle(fontSize: 11, color: Colors.grey)),
+                  const SizedBox(height: 4),
+                  Text(
+                    rows.isEmpty ? '解析不出金额，检查一下示例文本。' : rows.join('\n'),
+                    style: const TextStyle(fontSize: 12, height: 1.5),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

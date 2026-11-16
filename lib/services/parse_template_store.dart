@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/expense.dart';
+import 'expense_parser.dart';
 import 'payment_accounts.dart';
 import 'shop_rules.dart';
 
@@ -63,12 +64,19 @@ class ShopEntry {
   final String category;
   final String subCategory;
 
+  /// Coordinates of the place picked from search, so a record can carry the
+  /// real location without searching again on every notification.
+  final double? lat;
+  final double? lng;
+
   const ShopEntry({
     required this.match,
     this.name = '',
     this.address = '',
     this.category = '',
     this.subCategory = '',
+    this.lat,
+    this.lng,
   });
 
   bool hits(String text) {
@@ -83,6 +91,8 @@ class ShopEntry {
         'address': address,
         'category': category,
         'subCategory': subCategory,
+        if (lat != null) 'lat': lat,
+        if (lng != null) 'lng': lng,
       };
 
   static ShopEntry? fromJson(dynamic j) {
@@ -95,6 +105,8 @@ class ShopEntry {
       address: (j['address'] ?? '').toString(),
       category: (j['category'] ?? '').toString(),
       subCategory: (j['subCategory'] ?? '').toString(),
+      lat: (j['lat'] as num?)?.toDouble(),
+      lng: (j['lng'] as num?)?.toDouble(),
     );
   }
 }
@@ -202,6 +214,15 @@ class ParseTemplate {
   /// merchant does not need its own template.
   final bool generic;
   final List<ShopEntry> shops;
+  /// Where this app puts each field. The structure belongs to the app: Wallet
+  /// writes `SHOP-BRANCH 12.00 with CARD`, another app may write
+  /// `RM 12.00 paid to SHOP using CARD`. Values: `amountBefore` / `after:<word>`
+  /// for the shop, `dash` / `after:<word>` / empty for the branch, `after:<word>`
+  /// for the card.
+  final String shopFrom;
+  final String placeFrom;
+  final String paymentFrom;
+
 
 
   final double? placeLat;
@@ -234,6 +255,9 @@ class ParseTemplate {
     this.shopName = '',
     this.generic = false,
     this.shops = const [],
+    this.shopFrom = 'amountBefore',
+    this.placeFrom = 'dash',
+    this.paymentFrom = 'after:with',
     this.placeLat,
     this.placeLng,
   });
@@ -322,6 +346,9 @@ class ParseTemplate {
     String? shopName,
     bool? generic,
     List<ShopEntry>? shops,
+    String? shopFrom,
+    String? placeFrom,
+    String? paymentFrom,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -354,6 +381,9 @@ class ParseTemplate {
         shopName: shopName ?? this.shopName,
         generic: generic ?? this.generic,
         shops: shops ?? this.shops,
+        shopFrom: shopFrom ?? this.shopFrom,
+        placeFrom: placeFrom ?? this.placeFrom,
+        paymentFrom: paymentFrom ?? this.paymentFrom,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -385,6 +415,9 @@ class ParseTemplate {
         'shopName': shopName,
         'generic': generic,
         'shops': shops.map((e) => e.toJson()).toList(),
+        'shopFrom': shopFrom,
+        'placeFrom': placeFrom,
+        'paymentFrom': paymentFrom,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -434,6 +467,9 @@ class ParseTemplate {
             .map(ShopEntry.fromJson)
             .whereType<ShopEntry>()
             .toList(),
+        shopFrom: (j['shopFrom'] ?? 'amountBefore').toString(),
+        placeFrom: (j['placeFrom'] ?? 'dash').toString(),
+        paymentFrom: (j['paymentFrom'] ?? 'after:with').toString(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
@@ -518,6 +554,45 @@ class ParseTemplateStore {
 
   /// The rule that decides what happens with this notification, if any.
   /// An `ignore` rule (explicit or keyword-driven) wins over a recording rule.
+  /// Chooses the structure that should be used when the app has no template of
+  /// its own: a template applies only if every anchor word it relies on appears
+  /// in the notification and its structure actually yields an amount. This is
+  /// how a new app that formats like a known one can reuse its structure
+  /// without inheriting its merchant or card lists.
+  static Future<ParseTemplate?> structureDonor(
+      String title, String text) async {
+    final raw = '$title $text';
+    final lower = raw.toLowerCase();
+    final all = await getAll();
+    ParseTemplate? best;
+    for (final t in all) {
+      if (t.ignore || t.package.trim().isEmpty) continue;
+      final words = [
+        ExpenseParser.anchorWord(t.shopFrom),
+        ExpenseParser.anchorWord(t.placeFrom),
+        ExpenseParser.anchorWord(t.paymentFrom),
+      ].whereType<String>();
+      if (words.any((w) => !lower.contains(w.toLowerCase()))) continue;
+      final parsed = ExpenseParser.parseStructured(
+        title,
+        text,
+        shopFrom: t.shopFrom,
+        placeFrom: t.placeFrom,
+        paymentFrom: t.paymentFrom,
+      );
+      if (parsed?.amount == null) continue;
+      // Prefer the template that explains the most fields.
+      final score = (parsed!.shop.isNotEmpty ? 1 : 0) +
+          (parsed.address.isNotEmpty ? 1 : 0) +
+          (parsed.paymentMethod.isNotEmpty ? 1 : 0);
+      if (best == null || score > 0) {
+        best = t;
+        break;
+      }
+    }
+    return best;
+  }
+
   static Future<ParseTemplate?> decide(
       String pkg, String title, String text) async {
     final list = await candidatesFor(pkg, title, text);
