@@ -324,6 +324,15 @@ class ParseTemplate {
   /// Whether this template applies to [combined] (title + body).
   bool matches(String combined) {
     if (isWildcard) return true;
+    // Anchor-based templates (the ones the editor builds by tapping a real
+    // notification) carry no regex at all — their rule is "this app + these
+    // positions". Without this they never matched once a shop or card was
+    // added, so the template was silently skipped.
+    if (amountPattern.trim().isEmpty &&
+        merchantPattern.trim().isEmpty &&
+        shopPattern.trim().isEmpty) {
+      return true;
+    }
     bool test(String pattern) {
       if (pattern.trim().isEmpty) return false;
       try {

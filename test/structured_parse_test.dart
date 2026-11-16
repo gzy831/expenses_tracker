@@ -1,4 +1,6 @@
 import 'package:expense_tracker/services/expense_parser.dart';
+import 'package:expense_tracker/services/parse_template_store.dart';
+import 'package:expense_tracker/services/payment_accounts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -104,6 +106,26 @@ void main() {
           currencyFrom: 'USD');
       expect(p!.currency, 'USD');
       expect(p.amount, 119.00);
+    });
+  });
+
+  group('template is found after the lists grow', () {
+    test('shop + card lists do not stop the template from matching', () {
+      final t = ParseTemplate(
+        id: '1',
+        label: 'Wallet',
+        package: 'com.google.android.apps.walletnfcrel',
+        sampleText: 'SUSHIRO-1U MYR119.00 with Maybank Visa 2 Gold Card ••2607',
+        generic: true,
+        shops: const [ShopEntry(match: 'SUSHIRO 1U', name: 'Sushi 1U')],
+        paymentRules: const [
+          PaymentRule(trigger: '••2607', accountId: 'acct-1')
+        ],
+      );
+      expect(
+          t.matches('MCDONALDS-KT DAMANS MYR 34.95 '
+              'with Maybank Visa 2 Gold Card ••2607'),
+          isTrue);
     });
   });
 }

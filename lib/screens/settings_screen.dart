@@ -83,14 +83,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // Older builds fall back to the system list; nothing else to do.
     }
     // The switch is flipped outside the app, so refresh when coming back.
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) _recheckAndRebind();
+    // Never await a pending platform call on a disposed page: a rejected
+    // channel here would surface as an unhandled error (and a crash on some
+    // devices).
+    Future.delayed(const Duration(seconds: 2), () async {
+      if (!mounted) return;
+      try {
+        await _recheckAndRebind();
+      } catch (_) {}
     });
   }
 
   /// Re-asks the OS to bind the listener (an app update can leave it unbound).
   Future<void> _recheckAndRebind() async {
-    await NotificationListenerBridge.requestRebind();
+    try {
+      await NotificationListenerBridge.requestRebind();
+    } catch (_) {}
     await Future.delayed(const Duration(milliseconds: 700));
     await _load();
     if (mounted) {

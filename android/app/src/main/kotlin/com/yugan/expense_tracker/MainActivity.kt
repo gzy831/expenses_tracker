@@ -69,36 +69,42 @@ class MainActivity : FlutterActivity() {
                     // (Android 11+ has a per-app screen); older versions fall
                     // back to the list of apps that can read notifications.
                     "openListenerSettings" -> {
-                        val component =
-                            ComponentName(this, PaymentListenerService::class.java)
-                        var opened = false
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            try {
-                                val detail = Intent(
-                                    "android.settings.NOTIFICATION_LISTENER_DETAIL_SETTINGS"
-                                ).apply {
-                                    putExtra(
-                                        "android.settings.extra_notification_listener_component_name",
-                                        component.flattenToString()
-                                    )
+                        // Everything here is best-effort: a Settings screen the
+                        // OEM does not implement must never take the app down.
+                        var ok = false
+                        try {
+                            val component =
+                                ComponentName(this, PaymentListenerService::class.java)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                try {
+                                    val detail = Intent(
+                                        Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS
+                                    ).apply {
+                                        putExtra(
+                                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                                            component.flattenToString()
+                                        )
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    if (packageManager.resolveActivity(detail, 0) != null) {
+                                        startActivity(detail)
+                                        ok = true
+                                    }
+                                } catch (_: Throwable) {
+                                    ok = false
                                 }
-                                startActivity(detail)
-                                opened = true
-                            } catch (_: Exception) {
-                                opened = false
                             }
-                        }
-                        if (!opened) {
-                            try {
-                                startActivity(
-                                    Intent(
-                                        "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
-                                    )
-                                )
-                            } catch (_: Exception) {
+                            if (!ok) {
+                                val list = Intent(
+                                    Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                startActivity(list)
+                                ok = true
                             }
+                        } catch (_: Throwable) {
+                            ok = false
                         }
-                        result.success(null)
+                        result.success(ok)
                     }
                     // Returns every launchable app so the user can pick which
                     // payment/bank apps should be captured.
