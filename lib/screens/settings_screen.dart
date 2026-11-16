@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
 import '../services/export_service.dart';
+import '../services/currency_rates.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
 import 'payment_accounts_screen.dart';
@@ -99,6 +100,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     await ExportService.exportCsv(expenses);
+  }
+
+  Future<void> _editRates() async {
+    final rates = await CurrencyRates.all();
+    final codes = rates.keys.where((c) => c != 'MYR').toList()..sort();
+    final ctrls = <String, TextEditingController>{
+      for (final c in codes)
+        c: TextEditingController(text: rates[c]!.toString()),
+    };
+    if (!mounted) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('货币汇率'),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('1 单位外币 = ? RM（只用于把外币折算进统计）',
+                    style: TextStyle(fontSize: 11, color: Colors.grey)),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final c in codes)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 60,
+                                child: Text(c,
+                                    style: const TextStyle(fontSize: 13)),
+                              ),
+                              Expanded(
+                                child: TextField(
+                                  controller: ctrls[c],
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(
+                                          decimal: true),
+                                  decoration: const InputDecoration(
+                                    prefixText: 'RM ',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (saved != true) return;
+    for (final c in codes) {
+      final v = double.tryParse(ctrls[c]!.text.trim());
+      if (v != null && v > 0) await CurrencyRates.setRate(c, v);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('汇率已保存')));
   }
 
   Future<void> _editDefaults() async {
@@ -386,6 +465,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: const Text('把全部记录导出为 CSV 文件'),
               trailing: const Icon(Icons.chevron_right),
               onTap: _export,
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.currency_exchange),
+              title: const Text('货币汇率（换算成 RM）'),
+              subtitle: const Text(
+                  '通知里出现外币时按这里的汇率换算成 RM 记账；点进去可改每一档汇率'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _editRates,
             ),
             const Divider(),
             ListTile(

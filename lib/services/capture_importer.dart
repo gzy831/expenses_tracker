@@ -1,5 +1,6 @@
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
+import 'currency_rates.dart';
 import 'expense_parser.dart';
 import 'place_store.dart';
 import 'settings_store.dart';
@@ -37,8 +38,20 @@ class CaptureImporter {
       }
     }
 
+    var amount = parsed.amount!;
+    double? fxRate;
+    double? currencyAmount;
+    if (parsed.currency != 'RM') {
+      currencyAmount = parsed.amount;
+      final rate = await CurrencyRates.rateToMyr(parsed.currency);
+      if (rate != null) {
+        fxRate = rate;
+        amount = parsed.amount! * rate;
+      }
+    }
+
     final expense = Expense(
-      amount: parsed.amount!,
+      amount: amount,
       merchant: parsed.merchant,
       shop: parsed.shop,
       category: parsed.category,
@@ -53,7 +66,8 @@ class CaptureImporter {
       location: address,
       locationLat: lat,
       locationLng: lng,
-      currencyAmount: parsed.currency == 'RM' ? null : parsed.amount,
+      currencyAmount: currencyAmount,
+      fxRate: fxRate,
     );
     final stored = await ExpenseRepository.instance.add(expense);
     return stored;

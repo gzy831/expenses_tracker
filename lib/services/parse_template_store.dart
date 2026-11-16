@@ -69,6 +69,13 @@ class ShopEntry {
   final double? lat;
   final double? lng;
 
+  /// Lower-cased, separator-free form used for matching and de-duplicating.
+  static String normalizeMatch(String raw) => raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[-–—@•·,;:|]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
   const ShopEntry({
     required this.match,
     this.name = '',
@@ -79,10 +86,39 @@ class ShopEntry {
     this.lng,
   });
 
+  /// Same entry with a few fields replaced (used when editing a row).
+  ShopEntry copyWith({
+    String? match,
+    String? name,
+    String? address,
+    String? category,
+    String? subCategory,
+    double? lat,
+    double? lng,
+  }) =>
+      ShopEntry(
+        match: match ?? this.match,
+        name: name ?? this.name,
+        address: address ?? this.address,
+        category: category ?? this.category,
+        subCategory: subCategory ?? this.subCategory,
+        lat: lat ?? this.lat,
+        lng: lng ?? this.lng,
+      );
+
+  /// Comparison key: a match with different spacing or a different dash must
+  /// still be the same shop ("SUSHIRO - 1U" and "SUSHIRO 1U").
+  String get normalizedKey => normalizeMatch(match);
+
   bool hits(String text) {
     final m = match.trim();
     if (m.isEmpty) return false;
-    return text.toLowerCase().contains(m.toLowerCase());
+    if (text.toLowerCase().contains(m.toLowerCase())) return true;
+    // Same shop, different spacing or separator: "SUSHIRO - 1U" must also hit
+    // "SUSHIRO-1U".
+    final key = normalizedKey;
+    if (key.isEmpty) return false;
+    return normalizeMatch(text).contains(key);
   }
 
   Map<String, dynamic> toJson() => {
@@ -223,6 +259,13 @@ class ParseTemplate {
   final String placeFrom;
   final String paymentFrom;
 
+  /// Where the amount and the currency live. `firstNumber` = the first amount
+  /// written in the text; `after:<word>` / `before:<word>` = next to a keyword
+  /// the user tapped. `marker` = read the symbol right next to the amount;
+  /// a literal ("£") pins the currency no matter what the amount looks like.
+  final String amountFrom;
+  final String currencyFrom;
+
 
 
   final double? placeLat;
@@ -258,6 +301,8 @@ class ParseTemplate {
     this.shopFrom = 'amountBefore',
     this.placeFrom = 'dash',
     this.paymentFrom = 'after:with',
+    this.amountFrom = 'firstNumber',
+    this.currencyFrom = 'marker',
     this.placeLat,
     this.placeLng,
   });
@@ -349,6 +394,8 @@ class ParseTemplate {
     String? shopFrom,
     String? placeFrom,
     String? paymentFrom,
+    String? amountFrom,
+    String? currencyFrom,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -384,6 +431,8 @@ class ParseTemplate {
         shopFrom: shopFrom ?? this.shopFrom,
         placeFrom: placeFrom ?? this.placeFrom,
         paymentFrom: paymentFrom ?? this.paymentFrom,
+        amountFrom: amountFrom ?? this.amountFrom,
+        currencyFrom: currencyFrom ?? this.currencyFrom,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -418,6 +467,8 @@ class ParseTemplate {
         'shopFrom': shopFrom,
         'placeFrom': placeFrom,
         'paymentFrom': paymentFrom,
+        'amountFrom': amountFrom,
+        'currencyFrom': currencyFrom,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -470,6 +521,8 @@ class ParseTemplate {
         shopFrom: (j['shopFrom'] ?? 'amountBefore').toString(),
         placeFrom: (j['placeFrom'] ?? 'dash').toString(),
         paymentFrom: (j['paymentFrom'] ?? 'after:with').toString(),
+        amountFrom: (j['amountFrom'] ?? 'firstNumber').toString(),
+        currencyFrom: (j['currencyFrom'] ?? 'marker').toString(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );

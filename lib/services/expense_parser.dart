@@ -105,42 +105,76 @@ class ExpenseParser {
     String shopFrom = 'amountBefore',
     String placeFrom = 'dash',
     String paymentFrom = 'after:with',
+    String amountFrom = 'firstNumber',
+    String currencyFrom = 'marker',
   }) {
     final body = text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
     // The title is usually the app name ("Wallet"); only fall back to it when
     // the body itself carries no amount.
-    final fromBody = _structureFrom(body, shopFrom, placeFrom, paymentFrom);
+    final fromBody = _structureFrom(
+        body, shopFrom, placeFrom, paymentFrom, amountFrom, currencyFrom);
     if (fromBody != null) return fromBody;
-    return _structureFrom('$title $body'.trim(), shopFrom, placeFrom, paymentFrom);
+    return _structureFrom('$title $body'.trim(), shopFrom, placeFrom,
+        paymentFrom, amountFrom, currencyFrom);
   }
 
-  /// `after:<word>` -> word, anything else -> null.
+  /// `after:<word>` / `before:<word>` -> word, anything else -> null.
   static String? anchorWord(String spec) {
-    final s = spec.trim();
-    if (!s.toLowerCase().startsWith('after:')) return null;
-    final w = s.substring(6).trim();
+    final s = spec.trim().toLowerCase();
+    if (!s.startsWith('after:') && !s.startsWith('before:')) return null;
+    final w = s.substring(s.indexOf(':') + 1).trim();
     return w.isEmpty ? null : w;
   }
 
-  static String _cutAnchor(String raw, String word) {
-    final idx = raw.toLowerCase().lastIndexOf(word.toLowerCase());
-    if (idx < 0) return raw;
-    var out = raw.substring(idx + word.length);
-    out = out.replaceAll(RegExp(r'^[\s:\-–—]+'), '').trim();
-    return out;
+  /// Which side the anchor is on.
+  static bool _isAfter(String spec) => spec.trim().toLowerCase().startsWith('after:');
+
+  /// The number the user pointed at, not necessarily the first one: when the
+  /// tapped amount sits after a keyword ("Total: 12.00"), that keyword is the
+  /// anchor, so a different amount elsewhere in the notification cannot win.
+  static RegExpMatch? _amountMatch(String raw, String amountFrom) {
+    final spec = amountFrom.trim();
+    final word = anchorWord(spec);
+    if (word == null) {
+      // Default: the first number written as an amount.
+      return _currencyAmount.firstMatch(raw) ?? _bareDecimal.firstMatch(raw);
+    }
+    final lower = raw.toLowerCase();
+    var from = 0;
+    var to = raw.length;
+    if (_isAfter(spec)) {
+      final i = lower.indexOf(word);
+      if (i >= 0) from = i + word.length;
+    } else {
+      final i = lower.indexOf(word);
+      if (i >= 0) to = i;
+    }
+    for (final re in [_currencyAmount, _bareDecimal]) {
+      for (final m in re.allMatches(raw)) {
+        if (m.start < from || m.end > to) continue;
+        return m;
+      }
+    }
+    return _currencyAmount.firstMatch(raw) ?? _bareDecimal.firstMatch(raw);
   }
 
-  static ParsedExpense? _structureFrom(
-      String raw, String shopFrom, String placeFrom, String paymentFrom) {
+  static ParsedExpense? _structureFrom(String raw, String shopFrom,
+      String placeFrom, String paymentFrom,
+      [String amountFrom = 'firstNumber', String currencyFrom = 'marker']) {
     if (raw.isEmpty) return null;
-    final m = _currencyAmount.firstMatch(raw) ?? _bareDecimal.firstMatch(raw);
+    final m = _amountMatch(raw, amountFrom);
     if (m == null) return null;
     final numText = m.group(m.groupCount) ?? '';
     final amount = double.tryParse(numText.replaceAll(',', ''));
     if (amount == null) return null;
 
+    // Currency: the symbol written next to the amount, unless the user pinned a
+    // literal one ("£" stays £ even when the amount has no symbol).
     final marker = _currencyMarker.firstMatch(m.group(0) ?? '');
-    final currency = _currencyCode(marker?.group(1) ?? '');
+    final pinned = currencyFrom.trim();
+    final currency = (pinned.isNotEmpty && pinned != 'marker')
+        ? (Currencies.fromMarker(pinned) ?? pinned)
+        : _currencyCode(marker?.group(1) ?? _currencyMarker.firstMatch(raw)?.group(1) ?? '');
     final lower = raw.toLowerCase();
 
     // Card: everything after its anchor word.
@@ -213,18 +247,16 @@ class ExpenseParser {
   }
 
   /// "MYR" and "RM" both mean ringgit; keep the user-facing short form.
+  /// The marker written on the notification ("£", "S$", "MYR" …) becomes the
+  /// currency code the rest of the app uses (GBP, SGD, RM …), so a record
+  /// keeps the currency the notification showed instead of the default one.
   static String _currencyCode(String raw) {
     final u = raw.trim().toUpperCase();
     if (u.isEmpty) return 'RM';
-    const map = {
-      'MYR': 'RM',
-      'RM': 'RM',
-      'SGD': 'S\$',
-      'S\$': 'S\$',
-      'USD': 'US\$',
-      'US\$': 'US\$',
-    };
-    return map[u] ?? u;
+    final known = Currencies.fromMarker(u);
+    if (known != null) return known;
+    const extra = {'A\$': 'AUD', 'HK\$': 'HKD', '฿': 'THB', '₹': 'INR'};
+    return extra[u] ?? u;
   }
 
   /// Parses synchronously (amount + merchant + inferred method); category is
@@ -270,6 +302,8 @@ class ExpenseParser {
           shopFrom: donor.shopFrom,
           placeFrom: donor.placeFrom,
           paymentFrom: donor.paymentFrom,
+          amountFrom: donor.amountFrom,
+          currencyFrom: donor.currencyFrom,
         );
       }
     }
@@ -282,6 +316,8 @@ class ExpenseParser {
             shopFrom: tpl.shopFrom,
             placeFrom: tpl.placeFrom,
             paymentFrom: tpl.paymentFrom,
+            amountFrom: tpl.amountFrom,
+            currencyFrom: tpl.currencyFrom,
           );
           if (st != null) {
             // Template pins only what it should pin; the rest is positional.
@@ -320,24 +356,35 @@ class ExpenseParser {
         }
         base ??= _parseWithTemplate(tpl, title, text);
 
+        // A card the user already owns wins over the coarse "看起来像银行"
+        // guess: "…Visa 2 Gold Card ••2607" must land on the 2607 account even
+        // when this app has no matching rule yet.
+        var payment = base.paymentMethod;
         if (tpl.paymentRules.isNotEmpty) {
           final acct =
               await PaymentAccountStore.resolve(tpl.paymentRules, '$title $text');
-          if (acct.isNotEmpty) {
-            base = ParsedExpense(
-              amount: base.amount,
-              merchant: base.merchant,
-              category: base.category,
-              subCategory: base.subCategory,
-              paymentMethod: acct,
-              currency: base.currency,
-              shop: base.shop,
-              address: base.address,
-              lat: base.lat,
-              lng: base.lng,
-            );
-          }
+          if (acct.isNotEmpty) payment = acct;
         }
+        if (payment.isEmpty || payment == '转账') {
+          final byCard = await PaymentAccountStore.matchDisplay('$title $text');
+          if (byCard.isNotEmpty) payment = byCard;
+        }
+        if (payment != base.paymentMethod) {
+          base = ParsedExpense(
+            amount: base.amount,
+            merchant: base.merchant,
+            category: base.category,
+            subCategory: base.subCategory,
+            paymentMethod: payment,
+            currency: base.currency,
+            shop: base.shop,
+            address: base.address,
+            lat: base.lat,
+            lng: base.lng,
+          );
+        }
+
+        // (matched above)
 
         // Place hint -> real address: search "<shop> <hint>" (e.g.
         // "SUSHIRO 1U") and keep the first hit. Best-effort with a short

@@ -77,4 +77,33 @@ void main() {
       expect(p.address, 'Sunway Pyramid');
     });
   });
+
+  group('amount / currency anchors', () {
+    test('foreign currency follows the symbol on the notification', () {
+      final p = ExpenseParser.parseStructured(
+          'Wallet', 'SUSHIRO-1U £10.00 with Maybank Visa 2 Gold Card ••2607');
+      expect(p, isNotNull);
+      expect(p!.currency, 'GBP');
+      expect(p.amount, 10.00);
+      expect(p.shop, 'SUSHIRO');
+    });
+
+    test('firstNumber picks the first amount, after:<word> the anchored one', () {
+      const text =
+          'SUSHIRO-1U 12.50 total 119.00 with Maybank Visa 2 Gold Card ••2607';
+      final first = ExpenseParser.parseStructured('Wallet', text);
+      expect(first!.amount, 12.50);
+      final after =
+          ExpenseParser.parseStructured('Wallet', text, amountFrom: 'after:total');
+      expect(after!.amount, 119.00);
+    });
+
+    test('a pinned currency literal overrides the marker', () {
+      final p = ExpenseParser.parseStructured('Wallet',
+          'SUSHIRO-1U RM 119.00 with Maybank Visa 2 Gold Card ••2607',
+          currencyFrom: 'USD');
+      expect(p!.currency, 'USD');
+      expect(p.amount, 119.00);
+    });
+  });
 }

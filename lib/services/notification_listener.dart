@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../db/database_helper.dart';
 import '../models/expense.dart';
+import 'currency_rates.dart';
 import 'expense_parser.dart';
 import 'parse_template_store.dart';
 import 'pending_store.dart';
@@ -175,6 +176,21 @@ class NotificationListenerBridge {
         final defaultPayer = await SettingsStore.getDefaultPayer();
         final isForeign = parsed.currency != 'RM';
 
+        // The notification's own currency decides the record's currency; the
+        // RM value is what every total sums, so convert with the configured
+        // rate and keep both numbers on the row.
+        var amount = parsed.amount!;
+        double? fxRate;
+        double? currencyAmount;
+        if (isForeign) {
+          currencyAmount = parsed.amount;
+          final rate = await CurrencyRates.rateToMyr(parsed.currency);
+          if (rate != null) {
+            fxRate = rate;
+            amount = parsed.amount! * rate;
+          }
+        }
+
         // Shop / location: template values first, then the saved place that
         // matches this shop (single match => auto fill; multiple => leave the
         // address blank and let the user pick — the list flags it).
@@ -191,7 +207,7 @@ class NotificationListenerBridge {
         }
 
         final expense = Expense(
-          amount: parsed.amount!,
+          amount: amount,
           merchant: parsed.merchant,
           shop: parsed.shop,
           category: parsed.category,
@@ -208,10 +224,10 @@ class NotificationListenerBridge {
           location: address,
           locationLat: lat,
           locationLng: lng,
-          // Foreign-currency captures keep the original amount; the user can
-          // fill in the FX rate afterwards from the edit form.
-          currencyAmount: isForeign ? parsed.amount : null,
-          fxRate: null,
+          // Original amount + the rate actually used, so the edit form can
+          // show "£10.00 @ 5.95 → RM 59.50".
+          currencyAmount: currencyAmount,
+          fxRate: fxRate,
         );
         await _insertIfNew(db, expense);
         onNew?.call();

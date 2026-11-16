@@ -138,6 +138,11 @@ class PaymentAccountStore {
   /// Maps loose words from a notification ("Boost", "Maybank", "debit") onto
   /// one of the user's own accounts. Returns '' when nothing fits, so the form
   /// can leave the field empty instead of inventing a value such as 「其他」.
+  /// Lower-case, punctuation-free form so "••2607", "··2607" and " 2607" are
+  /// the same card for matching purposes.
+  static String _norm(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+
   static Future<String> matchDisplay(String hint) async {
     final h = hint.trim().toLowerCase();
     if (h.isEmpty) return '';
@@ -145,9 +150,15 @@ class PaymentAccountStore {
     if (accounts.isEmpty) return '';
     PaymentAccount? best;
     var bestScore = 0;
+    final hn = _norm(hint);
     for (final a in accounts) {
       final hay = '${a.category} ${a.label} ${a.last4}'.toLowerCase();
-      if (!hay.contains(h)) continue;
+      final hayN = _norm(hay);
+      if (!hay.contains(h) &&
+          !(hn.isNotEmpty && hayN.contains(hn)) &&
+          !(hn.isNotEmpty && hn.contains(hayN))) {
+        continue;
+      }
       // Prefer the more specific account when several share a word.
       final score = h.length;
       if (score > bestScore) {
@@ -166,10 +177,17 @@ class PaymentAccountStore {
     final accounts = await getAll();
     final usable = rules.where((r) => r.isUsable).toList()
       ..sort((a, b) => b.trigger.length - a.trigger.length);
+    final textN = _norm(text);
     for (final rule in usable) {
       final trig = rule.trigger.trim();
-      final re = RegExp(RegExp.escape(trig), caseSensitive: false);
-      if (!re.hasMatch(text)) continue;
+      // "similar to SQL LIKE": the keyword the user picked has to appear
+      // somewhere in the notification, ignoring case, spaces and the dots of
+      // a masked card number ("••2607" / "··2607" / "2607").
+      final hitExact =
+          RegExp(RegExp.escape(trig), caseSensitive: false).hasMatch(text);
+      final trigN = _norm(trig);
+      final hitLoose = trigN.isNotEmpty && textN.contains(trigN);
+      if (!hitExact && !hitLoose) continue;
       final hits = accounts.where((a) => a.id == rule.accountId).toList();
       if (hits.isNotEmpty) return hits.first.display;
     }
