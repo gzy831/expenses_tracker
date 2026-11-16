@@ -99,6 +99,62 @@ class ExpenseParser {
   /// card live ("before the amount", "after '-'", "after 'with'"), because one
   /// app writes "SHOP-BRANCH 12.00 with CARD" and another writes
   /// "RM 12.00 paid to SHOP using CARD".
+  /// Scores how well one taught layout fits this notification: a layout whose
+  /// anchor words actually appear in the text beats one that only happens to
+  /// find a number.
+  static int _structureScore(String shopFrom, String placeFrom,
+      String paymentFrom, String hay, ParsedExpense? st) {
+    var score = 0;
+    for (final spec in [shopFrom, placeFrom, paymentFrom]) {
+      final w = anchorWord(spec);
+      if (w == null) continue;
+      if (RegExp(RegExp.escape(w), caseSensitive: false).hasMatch(hay)) {
+        score += 2;
+      }
+    }
+    if (st != null && st.shop.isNotEmpty) score += 1;
+    if (st != null && st.address.isNotEmpty) score += 1;
+    return score;
+  }
+
+  /// Picks the taught layout that fits best out of the template's primary
+  /// structure and its extra variants. Returns null when no layout finds an
+  /// amount.
+  static ParsedExpense? structureWithVariants(
+      ParseTemplate tpl, String title, String text) {
+    final hay = '$title $text';
+    ParsedExpense? best;
+    var bestScore = -1;
+
+    void consider(String shopFrom, String placeFrom, String paymentFrom,
+        String amountFrom, String currencyFrom) {
+      final st = parseStructured(
+        title,
+        text,
+        shopFrom: shopFrom,
+        placeFrom: placeFrom,
+        paymentFrom: paymentFrom,
+        amountFrom: amountFrom,
+        currencyFrom: currencyFrom,
+      );
+      if (st == null || st.amount == null) return;
+      var score = _structureScore(shopFrom, placeFrom, paymentFrom, hay, st);
+      // The primary structure wins ties: it is the one taught first.
+      if (score > bestScore) {
+        best = st;
+        bestScore = score;
+      }
+    }
+
+    consider(tpl.shopFrom, tpl.placeFrom, tpl.paymentFrom, tpl.amountFrom,
+        tpl.currencyFrom);
+    for (final v in tpl.variants) {
+      consider(v.shopFrom, v.placeFrom, v.paymentFrom, v.amountFrom,
+          v.currencyFrom);
+    }
+    return best;
+  }
+
   static ParsedExpense? parseStructured(
     String title,
     String text, {
@@ -310,15 +366,17 @@ class ExpenseParser {
     if (tpl != null) {
       try {
         if (tpl.generic) {
-          final st = parseStructured(
-            title,
-            text,
-            shopFrom: tpl.shopFrom,
-            placeFrom: tpl.placeFrom,
-            paymentFrom: tpl.paymentFrom,
-            amountFrom: tpl.amountFrom,
-            currencyFrom: tpl.currencyFrom,
-          );
+          final st = tpl.variants.isEmpty
+              ? parseStructured(
+                  title,
+                  text,
+                  shopFrom: tpl.shopFrom,
+                  placeFrom: tpl.placeFrom,
+                  paymentFrom: tpl.paymentFrom,
+                  amountFrom: tpl.amountFrom,
+                  currencyFrom: tpl.currencyFrom,
+                )
+              : structureWithVariants(tpl, title, text);
           if (st != null) {
             // Template pins only what it should pin; the rest is positional.
             final rawAll = '$title $text';

@@ -156,4 +156,54 @@ void main() {
       expect(t.hitsIgnoreKeyword('Payment', 'RM5 off promotion'), isFalse);
     });
   });
+
+  group('structure listing', () {
+    test('the taught layout that fits the text wins', () {
+      final tpl = ParseTemplate(
+        id: '5',
+        label: 'Bank',
+        package: 'com.bank',
+        generic: true,
+        shopFrom: 'amountBefore',
+        placeFrom: 'dash',
+        paymentFrom: 'after:with',
+        variants: const [
+          StructureVariant(
+            id: 'v1',
+            label: '退款到账',
+            shopFrom: 'after:to',
+            placeFrom: '',
+            paymentFrom: 'after:via',
+            amountFrom: 'firstNumber',
+          ),
+        ],
+      );
+      final st = ExpenseParser.structureWithVariants(
+          tpl, '', 'RM 12.00 paid to SUSHIRO via Maybank Visa 2607');
+      expect(st, isNotNull);
+      expect(st!.amount, 12.0);
+      expect(st.shop, 'SUSHIRO');
+      expect(st.paymentMethod, contains('Maybank'));
+    });
+
+    test('the primary layout still wins when its anchors fit', () {
+      final tpl = ParseTemplate(
+        id: '6',
+        label: 'Wallet',
+        package: 'com.wallet',
+        generic: true,
+        shopFrom: 'amountBefore',
+        placeFrom: 'dash',
+        paymentFrom: 'after:with',
+        variants: const [
+          StructureVariant(id: 'v2', shopFrom: 'after:to'),
+        ],
+      );
+      final st = ExpenseParser.structureWithVariants(
+          tpl, '', 'SUSHIRO-1U 119.00 with Maybank Visa 2607');
+      expect(st, isNotNull);
+      expect(st!.shop, 'SUSHIRO');
+      expect(st.address, '1U');
+    });
+  });
 }

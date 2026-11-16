@@ -166,6 +166,76 @@ class GeneratedPatterns {
 ///   * **Annotate a real notification** — paste one sample, tap the words that
 ///     are the amount / currency / merchant; patterns are generated for you.
 ///   * **Write a regex by hand** — the pattern fields stay editable.
+/// One taught layout of an app's notifications. An app always has a primary
+/// structure on [ParseTemplate]; extra layouts live here so a second format
+/// ("付款成功" vs "退款") can be taught without overwriting the first.
+class StructureVariant {
+  const StructureVariant({
+    this.id = '',
+    this.label = '',
+    this.sampleText = '',
+    this.shopFrom = 'amountBefore',
+    this.placeFrom = 'dash',
+    this.paymentFrom = 'after:with',
+    this.amountFrom = 'firstNumber',
+    this.currencyFrom = 'marker',
+  });
+
+  final String id;
+  final String label;
+
+  /// The notification this layout was taught from.
+  final String sampleText;
+
+  final String shopFrom;
+  final String placeFrom;
+  final String paymentFrom;
+  final String amountFrom;
+  final String currencyFrom;
+
+  StructureVariant copyWith({
+    String? label,
+    String? sampleText,
+    String? shopFrom,
+    String? placeFrom,
+    String? paymentFrom,
+    String? amountFrom,
+    String? currencyFrom,
+  }) =>
+      StructureVariant(
+        id: id,
+        label: label ?? this.label,
+        sampleText: sampleText ?? this.sampleText,
+        shopFrom: shopFrom ?? this.shopFrom,
+        placeFrom: placeFrom ?? this.placeFrom,
+        paymentFrom: paymentFrom ?? this.paymentFrom,
+        amountFrom: amountFrom ?? this.amountFrom,
+        currencyFrom: currencyFrom ?? this.currencyFrom,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'sampleText': sampleText,
+        'shopFrom': shopFrom,
+        'placeFrom': placeFrom,
+        'paymentFrom': paymentFrom,
+        'amountFrom': amountFrom,
+        'currencyFrom': currencyFrom,
+      };
+
+  static StructureVariant fromJson(Map<String, dynamic> j) => StructureVariant(
+        id: (j['id'] ?? '').toString(),
+        label: (j['label'] ?? '').toString(),
+        sampleText: (j['sampleText'] ?? '').toString(),
+        shopFrom: (j['shopFrom'] ?? 'amountBefore').toString(),
+        placeFrom: (j['placeFrom'] ?? 'dash').toString(),
+        paymentFrom: (j['paymentFrom'] ?? 'after:with').toString(),
+        amountFrom: (j['amountFrom'] ?? 'firstNumber').toString(),
+        currencyFrom: (j['currencyFrom'] ?? 'marker').toString(),
+      );
+}
+
 class ParseTemplate {
   final String id;
   final String label;
@@ -270,7 +340,10 @@ class ParseTemplate {
   final String amountFrom;
   final String currencyFrom;
 
-
+  /// Other layouts the same app uses. The pair above is the first; each entry
+  /// is another taught arrangement, tried when its anchors appear in the
+  /// notification.
+  final List<StructureVariant> variants;
 
   final double? placeLat;
   final double? placeLng;
@@ -308,6 +381,7 @@ class ParseTemplate {
     this.paymentFrom = 'after:with',
     this.amountFrom = 'firstNumber',
     this.currencyFrom = 'marker',
+    this.variants = const [],
     this.placeLat,
     this.placeLng,
   });
@@ -411,6 +485,7 @@ class ParseTemplate {
     String? paymentFrom,
     String? amountFrom,
     String? currencyFrom,
+    List<StructureVariant>? variants,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -449,6 +524,7 @@ class ParseTemplate {
         paymentFrom: paymentFrom ?? this.paymentFrom,
         amountFrom: amountFrom ?? this.amountFrom,
         currencyFrom: currencyFrom ?? this.currencyFrom,
+        variants: variants ?? this.variants,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -486,6 +562,7 @@ class ParseTemplate {
         'paymentFrom': paymentFrom,
         'amountFrom': amountFrom,
         'currencyFrom': currencyFrom,
+        'variants': variants.map((e) => e.toJson()).toList(),
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -541,6 +618,10 @@ class ParseTemplate {
         paymentFrom: (j['paymentFrom'] ?? 'after:with').toString(),
         amountFrom: (j['amountFrom'] ?? 'firstNumber').toString(),
         currencyFrom: (j['currencyFrom'] ?? 'marker').toString(),
+        variants: ((j['variants'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => StructureVariant.fromJson(e.cast<String, dynamic>()))
+            .toList(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );

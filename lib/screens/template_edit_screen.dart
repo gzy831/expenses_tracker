@@ -65,6 +65,20 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   /// other is carried through untouched so a save can never erase it.
   ParseTemplate? _recTpl;
   ParseTemplate? _ignTpl;
+  List<StructureVariant> _variants = [];
+
+  /// A layout being taught right now; while set, the structure fields and the
+  /// token canvas describe that new layout instead of the primary one.
+  StructureVariant? _draft;
+  late final TextEditingController _variantLabelCtrl;
+  String _bakSample = '';
+  String _bakShopFrom = '';
+  String _bakPlaceFrom = '';
+  String _bakPayFrom = '';
+  String _bakAmount = 'firstNumber';
+  String _bakCurrency = 'marker';
+  bool _bakLocked = false;
+
   List<ShopEntry> _shops = [];
   List<PaymentRule> _accounts = [];
   List<PaymentAccount> _allAccounts = [];
@@ -108,6 +122,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? 'dash');
     _paymentFromCtrl =
         TextEditingController(text: e?.paymentFrom ?? 'after:with');
+    _variants = List.of(e?.variants ?? const <StructureVariant>[]);
+    _variantLabelCtrl = TextEditingController();
     _pkg = e?.package ?? widget.initialPackage ?? '';
     _ignore = e?.ignore ?? widget.initialIgnore;
     _shops = List.of(e?.shops ?? const <ShopEntry>[]);
@@ -135,6 +151,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _shopFromCtrl,
       _placeFromCtrl,
       _paymentFromCtrl,
+      _variantLabelCtrl,
     ]) {
       c.dispose();
     }
@@ -849,6 +866,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         paymentFrom: _paymentFromCtrl.text.trim(),
         amountFrom: _amountFrom,
         currencyFrom: _currencyFrom,
+        variants: _ignore ? const [] : _variants,
         ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
         ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
       ),
@@ -1269,6 +1287,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ],
               ),
             ),
+            _structureList(),
           ],
         ),
       ),
@@ -1358,6 +1377,193 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     );
   }
 
+  // ---- Structure listing ------------------------------------------------
+
+  /// Starts teaching another layout for the same app. The fields above are
+  /// backed up, then reused for the new layout, so tapping words here defines
+  /// the variant and never the primary structure.
+  void _startVariant([StructureVariant? editing]) {
+    _bakSample = _sampleCtrl.text;
+    _bakShopFrom = _shopFromCtrl.text;
+    _bakPlaceFrom = _placeFromCtrl.text;
+    _bakPayFrom = _paymentFromCtrl.text;
+    _bakAmount = _amountFrom;
+    _bakCurrency = _currencyFrom;
+    _bakLocked = _structureLocked;
+    setState(() {
+      _draft = editing ??
+          StructureVariant(id: DateTime.now().microsecondsSinceEpoch.toString());
+      _variantLabelCtrl.text = editing?.label ?? '';
+      _sampleCtrl.text = editing?.sampleText ?? _sampleCtrl.text;
+      _shopFromCtrl.text = editing?.shopFrom ?? 'amountBefore';
+      _placeFromCtrl.text = editing?.placeFrom ?? 'dash';
+      _paymentFromCtrl.text = editing?.paymentFrom ?? 'after:with';
+      _amountFrom = editing?.amountFrom ?? 'firstNumber';
+      _currencyFrom = editing?.currencyFrom ?? 'marker';
+      _structureLocked = false;
+      _spans.clear();
+    });
+  }
+
+  void _cancelVariant() {
+    setState(() {
+      _sampleCtrl.text = _bakSample;
+      _shopFromCtrl.text = _bakShopFrom;
+      _placeFromCtrl.text = _bakPlaceFrom;
+      _paymentFromCtrl.text = _bakPayFrom;
+      _amountFrom = _bakAmount;
+      _currencyFrom = _bakCurrency;
+      _structureLocked = _bakLocked;
+      _draft = null;
+      _spans.clear();
+    });
+  }
+
+  void _saveVariant() {
+    final d = _draft;
+    if (d == null) return;
+    final saved = StructureVariant(
+      id: d.id,
+      label: _variantLabelCtrl.text.trim().isEmpty
+          ? '结构 ${_variants.length + 2}'
+          : _variantLabelCtrl.text.trim(),
+      sampleText: _sampleCtrl.text,
+      shopFrom: _shopFromCtrl.text.trim(),
+      placeFrom: _placeFromCtrl.text.trim(),
+      paymentFrom: _paymentFromCtrl.text.trim(),
+      amountFrom: _amountFrom,
+      currencyFrom: _currencyFrom,
+    );
+    setState(() {
+      final idx = _variants.indexWhere((e) => e.id == saved.id);
+      if (idx >= 0) {
+        _variants[idx] = saved;
+      } else {
+        _variants = [..._variants, saved];
+      }
+      _sampleCtrl.text = _bakSample;
+      _shopFromCtrl.text = _bakShopFrom;
+      _placeFromCtrl.text = _bakPlaceFrom;
+      _paymentFromCtrl.text = _bakPayFrom;
+      _amountFrom = _bakAmount;
+      _currencyFrom = _bakCurrency;
+      _structureLocked = _bakLocked;
+      _draft = null;
+      _spans.clear();
+    });
+  }
+
+  String _variantSummary(StructureVariant v) {
+    final shop = _specLabel(v.shopFrom);
+    final place = v.placeFrom.trim().isEmpty ? '无地点' : _specLabel(v.placeFrom);
+    final pay = _specLabel(v.paymentFrom);
+    return '店名 $shop · 地点 $place · 付款 $pay';
+  }
+
+  /// The listing under the structure card: this app's primary layout plus any
+  /// extra ones, each editable / removable.
+  Widget _structureList() {
+    final drafting = _draft != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 20),
+        Row(
+          children: [
+            Text('结构清单（${1 + _variants.length} 种）',
+                style: const TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.w600)),
+            const Spacer(),
+            if (!drafting)
+              TextButton(
+                onPressed: () => _startVariant(),
+                child: const Text('＋ 再加一种结构', style: TextStyle(fontSize: 11)),
+              ),
+          ],
+        ),
+        if (!drafting) ...[
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.looks_one, size: 16, color: Colors.teal),
+            title: const Text('主结构（上面这份）', style: TextStyle(fontSize: 12)),
+            subtitle: Text(
+                '店名 ${_specLabel(_shopFromCtrl.text)} · 地点 '
+                '${_placeFromCtrl.text.trim().isEmpty ? '无地点' : _specLabel(_placeFromCtrl.text)} · '
+                '付款 ${_specLabel(_paymentFromCtrl.text)}',
+                style: const TextStyle(fontSize: 10)),
+          ),
+          for (var i = 0; i < _variants.length; i++)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.layers_outlined,
+                  size: 16, color: Colors.teal),
+              title: Text(_variants[i].label.isEmpty
+                  ? '结构 ${i + 2}'
+                  : _variants[i].label,
+                  style: const TextStyle(fontSize: 12)),
+              subtitle: Text(_variantSummary(_variants[i]),
+                  style: const TextStyle(fontSize: 10)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    tooltip: '重新点选这种结构',
+                    onPressed: () => _startVariant(_variants[i]),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    tooltip: '删除这种结构',
+                    onPressed: () => setState(() =>
+                        _variants = [..._variants]..removeWhere(
+                            (e) => e.id == _variants[i].id)),
+                  ),
+                ],
+              ),
+            ),
+          const Text(
+            '同一个 App 的通知排版不一样时（例如「付款成功」和「退款到账」），'
+            '在这里多教一种；来通知时哪种的锚点对得上就用哪种。',
+            style: TextStyle(fontSize: 10, color: Colors.grey, height: 1.4),
+          ),
+        ] else ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _variantLabelCtrl,
+            decoration: const InputDecoration(
+              labelText: '这种结构的名字（可留空）',
+              hintText: '例如：退款到账',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '下面点原文选词：金额 / 货币 / 店名 / 地点 / 付款方式，选完点「保存这种结构」。',
+            style: TextStyle(fontSize: 10, color: Colors.grey, height: 1.4),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _saveVariant,
+                icon: const Icon(Icons.check, size: 16),
+                label: const Text('保存这种结构', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _cancelVariant,
+                child: const Text('取消', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _paymentSection() {
     String label(String id) {
       for (final a in _allAccounts) {
@@ -1384,7 +1590,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             trailing: IconButton(
               icon: const Icon(Icons.add),
               tooltip: '新增匹配',
-              onPressed: () => _addPayment(),
+              onPressed: () => _addPayment(
+                  prefill: _spanText(4, keepSeparators: true)),
             ),
           ),
           if (_accounts.isEmpty)
