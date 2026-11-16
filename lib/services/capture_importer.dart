@@ -2,6 +2,7 @@ import '../db/expense_repository.dart';
 import '../models/expense.dart';
 import 'currency_rates.dart';
 import 'expense_parser.dart';
+import 'parse_template_store.dart';
 import 'place_store.dart';
 import 'settings_store.dart';
 
@@ -20,6 +21,12 @@ class CaptureImporter {
     int? time,
     bool openAsNew = false,
   }) async {
+    // An ignore rule is a rule: 补录 / 扫描 must not slip past it either.
+    final decision = await ParseTemplateStore.decide(pkg, title, text);
+    if (decision != null &&
+        (decision.ignore || decision.hitsIgnoreKeyword(title, text))) {
+      return null;
+    }
     final parsed = await ExpenseParser.parseAsync(title, text, pkg: pkg);
     if (parsed.amount == null) return null;
 

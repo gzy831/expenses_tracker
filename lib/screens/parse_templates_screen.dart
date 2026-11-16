@@ -75,32 +75,69 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     if (mounted) setState(() => _templates = next);
   }
 
-  Future<void> _edit({ParseTemplate? existing, String? pkg}) async {
-    // Editing or creating always targets this app's single template, so an
-    // existing rule is reused rather than a second one being appended.
+  Future<void> _edit(
+      {ParseTemplate? existing, String? pkg, bool ignore = false}) async {
+    // Editing or creating always targets this app's single template of the
+    // same kind, so an existing rule is reused (and its keyword lists kept)
+    // instead of a second one being appended or the old one being replaced.
     var start = existing;
-    if (start == null && (pkg ?? '').trim().isNotEmpty) {
-      final all = await ParseTemplateStore.getAll();
-      for (final t in all) {
-        if (t.package.trim() == pkg && !t.ignore) {
-          start = t;
-          break;
-        }
-      }
+    final p = (pkg ?? '').trim();
+    ParseTemplate? other;
+    if (p.isNotEmpty) {
+      final pair = await ParseTemplateStore.pairFor(p);
+      if (start == null) start = ignore ? pair.$2 : pair.$1;
+      other = ignore ? pair.$1 : pair.$2;
     }
     if (!mounted) return;
     final result = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
           existing: start,
+          existingIgnore: other,
           apps: _apps,
           initialPackage: pkg,
+          initialIgnore: ignore,
         ),
       ),
     );
     if (result == null) return;
     await ParseTemplateStore.upsert(result);
     await _load();
+  }
+
+  /// A new rule is either the app's recording template or its ignore
+  /// template — one of each, never a second copy.
+  Future<void> _pickTypeAndEdit() async {
+    if (_selected.trim().isEmpty) {
+      await _edit(pkg: _selected);
+      return;
+    }
+    final ignore = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('给「${_labelFor(_selected)}」加哪种模板？'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const ListTile(
+              leading: Icon(Icons.playlist_add_check),
+              title: Text('记账模板'),
+              subtitle: Text('定义一条通知的解析结构 + 店名/付款清单'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const ListTile(
+              leading: Icon(Icons.block),
+              title: Text('忽略模板'),
+              subtitle: Text('只维护正文 / 标题关键词，命中就整条丢掉'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (ignore == null || !mounted) return;
+    await _edit(pkg: _selected, ignore: ignore);
   }
 
   Future<void> _delete(ParseTemplate t) async {
@@ -172,7 +209,7 @@ class _ParseTemplatesScreenState extends State<ParseTemplatesScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('解析模板')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(pkg: _selected),
+        onPressed: _pickTypeAndEdit,
         icon: const Icon(Icons.add),
         label: const Text('新增规则'),
       ),

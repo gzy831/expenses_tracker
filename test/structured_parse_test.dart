@@ -128,4 +128,32 @@ void main() {
           isTrue);
     });
   });
+
+  group('ignore rules hold', () {
+    test('a body keyword in the notification is ignored', () {
+      final t = ParseTemplate(
+        id: '2',
+        label: 'Wallet',
+        package: 'com.google.android.apps.walletnfcrel',
+        ignore: true,
+        ignoreBodyKeywords: const ['cashback'],
+      );
+      const text = 'Park at KLCC & Get RM2 Back Use LPR Parking at Suria KLCC '
+          'to enjoy RM2 cashback.';
+      expect(t.hitsIgnoreKeyword('', text), isTrue);
+      expect(t.matches(text), isTrue);
+    });
+
+    test('title keywords only look at the title', () {
+      final t = ParseTemplate(
+        id: '3',
+        label: 'Wallet',
+        package: 'com.google.android.apps.walletnfcrel',
+        ignore: true,
+        ignoreTitleKeywords: const ['Promotion'],
+      );
+      expect(t.hitsIgnoreKeyword('Promotion: RM5 off', ''), isTrue);
+      expect(t.hitsIgnoreKeyword('Payment', 'RM5 off promotion'), isFalse);
+    });
+  });
 }

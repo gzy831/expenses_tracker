@@ -55,7 +55,7 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
     if (!mounted) return;
     if (expense == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('解析不到金额，建议为这个 App 建一条模板')));
+          content: Text('没有加进账本：可能解析不到金额，或被这个 App 的忽略模板跳过')));
       return;
     }
     setState(() => _items.remove(m));
@@ -70,14 +70,18 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
       return p != null && selected.contains(p);
     }).toList();
     final pkg = (m['package'] ?? '').toString().trim();
-    final existing = pkg.isEmpty ? null : await ParseTemplateStore.findFor(pkg);
+    final pair = await ParseTemplateStore.pairFor(pkg);
+    final existing = pair.$1;
+    final existingIgnore = pair.$2;
     if (!mounted) return;
     final tpl = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
           apps: apps,
           existing: existing,
-          initialSample: '${m['title'] ?? ''} ${m['text'] ?? ''}'.trim(),
+          existingIgnore: existingIgnore,
+          initialSample: (m['text'] ?? '').toString().trim(),
+          initialTitle: (m['title'] ?? '').toString().trim(),
           initialPackage: pkg,
         ),
       ),

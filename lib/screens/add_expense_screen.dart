@@ -521,13 +521,15 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final pkg = (e?.sourcePkg ?? '').trim();
     // One recording template per app: edit the existing one so a new merchant
     // is added to its list instead of wiping what was taught before.
-    final existing =
-        pkg.isEmpty ? null : await ParseTemplateStore.findFor(pkg);
+    final pair = await ParseTemplateStore.pairFor(pkg);
+    final existing = pair.$1;
+    final existingIgnore = pair.$2;
     final tpl = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
         builder: (_) => TemplateEditScreen(
           apps: list,
           existing: existing,
+          existingIgnore: existingIgnore,
           initialSample: sample,
           initialPackage: pkg,
         ),

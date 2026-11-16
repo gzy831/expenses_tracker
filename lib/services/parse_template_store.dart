@@ -176,6 +176,10 @@ class ParseTemplate {
   /// The sample notification text the user annotated.
   final String sampleText;
 
+  /// The notification's title, kept apart from [sampleText] so an ignore rule
+  /// can tell which words belong to the title and which to the body.
+  final String sampleTitle;
+
   /// Annotated ranges inside [sampleText]; null means "not annotated".
   final TextSpanRange? amountSpan;
   final TextSpanRange? currencySpan;
@@ -276,6 +280,7 @@ class ParseTemplate {
     required this.label,
     this.package = '',
     this.sampleText = '',
+    this.sampleTitle = '',
     this.amountSpan,
     this.currencySpan,
     this.merchantSpan,
@@ -375,6 +380,7 @@ class ParseTemplate {
     String? label,
     String? package,
     String? sampleText,
+    String? sampleTitle,
     TextSpanRange? amountSpan,
     bool clearAmountSpan = false,
     TextSpanRange? currencySpan,
@@ -413,6 +419,7 @@ class ParseTemplate {
         label: label ?? this.label,
         package: package ?? this.package,
         sampleText: sampleText ?? this.sampleText,
+        sampleTitle: sampleTitle ?? this.sampleTitle,
         amountSpan: clearAmountSpan ? null : (amountSpan ?? this.amountSpan),
         currencySpan:
             clearCurrencySpan ? null : (currencySpan ?? this.currencySpan),
@@ -451,6 +458,7 @@ class ParseTemplate {
         'label': label,
         'package': package,
         'sampleText': sampleText,
+        'sampleTitle': sampleTitle,
         'amountSpan': amountSpan?.toJson(),
         'currencySpan': currencySpan?.toJson(),
         'merchantSpan': merchantSpan?.toJson(),
@@ -487,6 +495,7 @@ class ParseTemplate {
         label: (j['label'] ?? '').toString(),
         package: (j['package'] ?? '').toString(),
         sampleText: (j['sampleText'] ?? '').toString(),
+        sampleTitle: (j['sampleTitle'] ?? '').toString(),
         amountSpan: TextSpanRange.fromJson(j['amountSpan']),
         currencySpan: TextSpanRange.fromJson(j['currencySpan']),
         merchantSpan: TextSpanRange.fromJson(j['merchantSpan']),
@@ -571,7 +580,30 @@ class ParseTemplateStore {
           t.package.trim() == tpl.package.trim() && t.ignore == tpl.ignore);
     }
     if (idx >= 0) {
-      outgoing = ParseTemplate.fromJson({...tpl.toJson(), 'id': all[idx].id});
+      final prev = all[idx];
+      // An ignore rule only ever grows: saving again must add keywords to the
+      // app's single ignore template instead of replacing the ones already
+      // taught (that is how a recording template behaves too).
+      final keepKeywords = prev.ignore && tpl.ignore;
+      // The editor loads the existing keywords, so the saved list is
+      // authoritative: adding a word appends it and deleting a chip removes it.
+      // An empty list means "the screen had nothing to show", so the stored
+      // ones are kept instead of being wiped.
+      List<String> pick(List<String> saved, List<String> prevList) {
+        final clean = saved.where((e) => e.trim().isNotEmpty).toList();
+        return clean.isEmpty ? prevList : clean;
+      }
+
+      outgoing = ParseTemplate.fromJson({
+        ...tpl.toJson(),
+        'id': prev.id,
+        if (keepKeywords)
+          'ignoreBodyKeywords':
+              pick(tpl.ignoreBodyKeywords, prev.ignoreBodyKeywords),
+        if (keepKeywords)
+          'ignoreTitleKeywords':
+              pick(tpl.ignoreTitleKeywords, prev.ignoreTitleKeywords),
+      });
       all[idx] = outgoing;
     } else {
       all.add(outgoing);
@@ -676,6 +708,21 @@ class ParseTemplateStore {
   }
 
   /// Picks the template used to extract fields (skips ignore rules).
+  /// This app's two templates, split by kind.
+  static Future<(ParseTemplate?, ParseTemplate?)> pairFor(String pkg) async {
+    final all = await getAll();
+    ParseTemplate? rec;
+    ParseTemplate? ign;
+    for (final t in all) {
+      if (t.package.trim() != pkg.trim()) continue;
+      if (t.ignore) {
+        ign ??= t;
+      } else {
+        rec ??= t;
+      }
+    }
+    return (rec, ign);
+  }
   static Future<ParseTemplate?> findFor(String pkg, [String sample = '']) async {
     if (sample.trim().isNotEmpty) {
       final list = await candidatesFor(pkg, '', sample);

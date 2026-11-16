@@ -24,12 +24,26 @@ class TemplateEditScreen extends StatefulWidget {
     this.apps,
     this.initialSample,
     this.initialPackage,
+    this.initialIgnore = false,
+    this.existingIgnore,
+    this.initialTitle,
   });
 
   final ParseTemplate? existing;
+
+  /// The same app's template of the other kind, so switching 记账/忽略 edits
+  /// that app's own rule instead of overwriting the one already taught.
+  final ParseTemplate? existingIgnore;
+
+  /// Title of the notification the editor was opened from (kept apart from the
+  /// body so ignore keywords can be filed under the right list).
+  final String? initialTitle;
   final List<Map<String, String>>? apps;
   final String? initialSample;
   final String? initialPackage;
+
+  /// Opens straight into the ignore editor when the user picked 忽略模板.
+  final bool initialIgnore;
 
   @override
   State<TemplateEditScreen> createState() => _TemplateEditScreenState();
@@ -37,6 +51,7 @@ class TemplateEditScreen extends StatefulWidget {
 
 class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _sampleCtrl;
+  late final TextEditingController _titleCtrl;
   late final TextEditingController _ignoreBodyCtrl;
   late final TextEditingController _ignoreTitleCtrl;
   late final TextEditingController _shopFromCtrl;
@@ -45,6 +60,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   String _pkg = '';
   bool _ignore = false;
+
+  /// This app's two templates. Only the one matching [_ignore] is edited; the
+  /// other is carried through untouched so a save can never erase it.
+  ParseTemplate? _recTpl;
+  ParseTemplate? _ignTpl;
   List<ShopEntry> _shops = [];
   List<PaymentRule> _accounts = [];
   List<PaymentAccount> _allAccounts = [];
@@ -68,9 +88,18 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     // When the editor is opened from a fresh notification (scan page / record),
     // that notification is the sample — otherwise the old one would be shown
     // and the new shop / card could never be added to the lists.
+    if (e != null && e.ignore) {
+      _ignTpl = e;
+      _recTpl = widget.existingIgnore;
+    } else {
+      _recTpl = e;
+      _ignTpl = widget.existingIgnore;
+    }
     final incoming = widget.initialSample?.trim() ?? '';
     final sample = incoming.isNotEmpty ? incoming : (e?.sampleText ?? '');
     _sampleCtrl = TextEditingController(text: sample);
+    _titleCtrl = TextEditingController(
+        text: (e?.sampleTitle ?? widget.initialTitle ?? '').trim());
     _ignoreBodyCtrl = TextEditingController(
         text: (e?.ignoreBodyKeywords ?? const []).join(', '));
     _ignoreTitleCtrl = TextEditingController(
@@ -80,7 +109,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _paymentFromCtrl =
         TextEditingController(text: e?.paymentFrom ?? 'after:with');
     _pkg = e?.package ?? widget.initialPackage ?? '';
-    _ignore = e?.ignore ?? false;
+    _ignore = e?.ignore ?? widget.initialIgnore;
     _shops = List.of(e?.shops ?? const <ShopEntry>[]);
     _accounts = List.of(e?.paymentRules ?? const <PaymentRule>[]);
     _amountFrom = (e?.amountFrom ?? 'firstNumber');
@@ -100,6 +129,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   void dispose() {
     for (final c in [
       _sampleCtrl,
+      _titleCtrl,
       _ignoreBodyCtrl,
       _ignoreTitleCtrl,
       _shopFromCtrl,
@@ -109,6 +139,30 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  /// The template of the kind currently shown.
+  ParseTemplate? get _currentTpl => _ignore ? _ignTpl : _recTpl;
+
+  /// Switching 记账/忽略 loads the other kind's rule (or starts empty) — the
+  /// one being left behind is never rewritten.
+  void _switchKind(bool ignore) {
+    if (_ignore == ignore) return;
+    setState(() => _ignore = ignore);
+    final t = ignore ? _ignTpl : _recTpl;
+    _ignoreBodyCtrl.text = (t?.ignoreBodyKeywords ?? const []).join(', ');
+    _ignoreTitleCtrl.text = (t?.ignoreTitleKeywords ?? const []).join(', ');
+    _shops = List.of(t?.shops ?? const <ShopEntry>[]);
+    _accounts = List.of(t?.paymentRules ?? const <PaymentRule>[]);
+    _shopFromCtrl.text = t?.shopFrom ?? 'amountBefore';
+    _placeFromCtrl.text = t?.placeFrom ?? 'dash';
+    _paymentFromCtrl.text = t?.paymentFrom ?? 'after:with';
+    _amountFrom = t?.amountFrom ?? 'firstNumber';
+    _currencyFrom = t?.currencyFrom ?? 'marker';
+    _spans.clear();
+    _structureLocked =
+        t != null && !t.ignore && t.sampleText.trim().isNotEmpty;
+    setState(() {});
   }
 
   List<String> _splitCsv(String raw) => raw
@@ -769,13 +823,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     }
     // A recording template always needs a structure; an ignore template has
     // none (its keywords are the whole rule).
+    // The id decides which stored rule is updated: keeping the other kind's
+    // template out of this id is what stops 忽略 from replacing 记账.
+    final base = _currentTpl;
     Navigator.of(context).pop(
       ParseTemplate(
-        id: widget.existing?.id ??
-            DateTime.now().microsecondsSinceEpoch.toString(),
+        id: base?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
         label: _pkg,
         package: _pkg,
         sampleText: _sampleCtrl.text,
+        sampleTitle: _titleCtrl.text.trim(),
         // Category / sub-category live in the shop list now; a template no
         // longer carries defaults for them.
         category: '',
@@ -839,7 +896,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   value: true, icon: Icon(Icons.block), label: Text('忽略')),
             ],
             selected: {_ignore},
-            onSelectionChanged: (v) => setState(() => _ignore = v.first),
+            onSelectionChanged: (v) => _switchKind(v.first),
           ),
           const SizedBox(height: 16),
           TextField(
@@ -856,29 +913,43 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               setState(() {});
             },
           ),
-          if (!_ignore) ...[
+          if (_ignore) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _titleCtrl,
+              decoration: const InputDecoration(
+                labelText: '标题（这一行属于「标题关键词」）',
+                hintText: '这段文字出现在标题里就整条忽略',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ] else ...[
             const SizedBox(height: 10),
             _modeChips(),
           ],
           const SizedBox(height: 8),
-          _tokenCanvas(tokens),
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(
-              _ignore
-                  ? '点一下词就加入「正文关键词」，再点一次移除。'
-                  : '选一个字段，再点原文里的词；点和它相连的词可以把整段选上，'
-                      '再点一次取消那个词。',
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
+          if (!_ignore) ...[
+            _tokenCanvas(tokens),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '选一个字段，再点原文里的词；点和它相连的词可以把整段选上，'
+                '再点一次取消那个词。',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          if (_ignore) ...[
-            _keywordSection('正文关键词', _ignoreBodyCtrl,
-                hint: 'promo, cashback, OTP'),
             const SizedBox(height: 16),
-            _keywordSection('标题关键词', _ignoreTitleCtrl,
-                hint: 'Promotion', titleOnly: true),
+          ],
+          if (_ignore) ...[
+            _ignorePart('标题', _titleCtrl, _ignoreTitleCtrl,
+                hint: 'Promotion', help: '点在标题里的词 → 标题关键词'),
+            const SizedBox(height: 12),
+            _ignorePart('正文', _sampleCtrl, _ignoreBodyCtrl,
+                hint: 'cashback, promo, OTP',
+                help: '点在正文里的词 → 正文关键词'),
+            const SizedBox(height: 16),
           ] else ...[
             _structureCard(),
             const SizedBox(height: 12),
@@ -928,6 +999,115 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         chip(3, '地点', Colors.teal, Icons.place),
         chip(4, '付款方式', Colors.purple, Icons.credit_card),
       ],
+    );
+  }
+
+  /// One ignore card: the part's text is tappable, the chips below are the
+  /// keywords it produced. Title and body are separate cards so it is obvious
+  /// which list a word goes to.
+  Widget _ignorePart(
+    String label,
+    TextEditingController textCtrl,
+    TextEditingController kwCtrl, {
+    String hint = '',
+    String help = '',
+  }) {
+    final text = textCtrl.text.trim();
+    final tokens = ParseTemplateStore.tokenize(text);
+    final words = _splitCsv(kwCtrl.text);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(label == '标题' ? Icons.title : Icons.notes,
+                    size: 16, color: Colors.teal),
+                const SizedBox(width: 6),
+                Text('$label（${words.length} 个关键词）',
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600)),
+              ],
+            ),
+            if (text.isEmpty) ...[
+              const SizedBox(height: 6),
+              Text(label == '标题' ? '这条通知没有标题，或标题没填在上面。' : '没有正文可点。',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            ] else ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final t in tokens)
+                    InkWell(
+                      onTap: () => _toggleKeyword(kwCtrl, t.text),
+                      borderRadius: BorderRadius.circular(4),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 3, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: words.any((w) =>
+                                  w.toLowerCase() == t.text.toLowerCase())
+                              ? Colors.teal.withValues(alpha: 0.25)
+                              : Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(t.text,
+                            style: const TextStyle(fontSize: 13)),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(help,
+                  style:
+                      const TextStyle(fontSize: 10, color: Colors.grey)),
+            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final w in words)
+                  InputChip(
+                    label: Text(w),
+                    onDeleted: () => _toggleKeyword(kwCtrl, w),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label: const Text('手动加'),
+                  onPressed: () async {
+                    final c = TextEditingController();
+                    final v = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text('新增$label关键词'),
+                        content: TextField(
+                          controller: c,
+                          autofocus: true,
+                          decoration: InputDecoration(hintText: hint),
+                        ),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(ctx),
+                              child: const Text('取消')),
+                          FilledButton(
+                              onPressed: () => Navigator.pop(ctx, c.text.trim()),
+                              child: const Text('添加')),
+                        ],
+                      ),
+                    );
+                    if (v != null && v.isNotEmpty) _toggleKeyword(kwCtrl, v);
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1238,68 +1418,6 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             ),
         ],
       ),
-    );
-  }
-
-  Widget _keywordSection(String title, TextEditingController ctrl,
-      {String hint = '', bool titleOnly = false}) {
-    final words = _splitCsv(ctrl.text);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title,
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        Text(
-          titleOnly ? '只看标题；命中就整条丢掉。' : '正文或标题里出现就整条丢掉，不进账本。',
-          style: const TextStyle(fontSize: 11, color: Colors.grey),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 4,
-          children: [
-            for (final w in words)
-              InputChip(
-                label: Text(w),
-                onDeleted: () => _toggleKeyword(ctrl, w),
-              ),
-            ActionChip(
-              avatar: const Icon(Icons.add, size: 14),
-              label: const Text('手动加'),
-              onPressed: () async {
-                final c = TextEditingController();
-                final v = await showDialog<String>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('新增关键词'),
-                    content: TextField(
-                      controller: c,
-                      autofocus: true,
-                      decoration: InputDecoration(hintText: hint),
-                    ),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          child: const Text('取消')),
-                      FilledButton(
-                          onPressed: () => Navigator.pop(ctx, c.text.trim()),
-                          child: const Text('添加')),
-                    ],
-                  ),
-                );
-                if (v != null && v.isNotEmpty) _toggleKeyword(ctrl, v);
-              },
-            ),
-          ],
-        ),
-        if (words.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text('还没有关键词，点上面的原文词即可加入。',
-                style: TextStyle(fontSize: 11, color: Colors.grey)),
-          ),
-      ],
     );
   }
 }
