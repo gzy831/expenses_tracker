@@ -78,6 +78,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   String _bakAmount = 'firstNumber';
   String _bakCurrency = 'marker';
   bool _bakLocked = false;
+  Map<int, TextSpanRange> _bakSpans = {};
+  int _bakMode = 2;
 
   List<ShopEntry> _shops = [];
   List<PaymentRule> _accounts = [];
@@ -1466,6 +1468,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _bakAmount = _amountFrom;
     _bakCurrency = _currencyFrom;
     _bakLocked = _structureLocked;
+    _bakSpans = Map.of(_spans);
+    _bakMode = _mode;
     setState(() {
       _draft = editing ??
           StructureVariant(id: DateTime.now().microsecondsSinceEpoch.toString());
@@ -1477,8 +1481,59 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _amountFrom = editing?.amountFrom ?? 'firstNumber';
       _currencyFrom = editing?.currencyFrom ?? 'marker';
       _structureLocked = false;
-      _spans.clear();
+      // Editing an existing layout re-selects the words it was taught with, so
+      // the highlight always shows what that rule actually refers to.
+      if (editing != null) {
+        _applySelectionFromSpecs(editing);
+      }
     });
+  }
+
+  /// Highlights the words a layout's rules point at, so opening the pencil
+  /// shows the same selection it was saved with.
+  void _applySelectionFromSpecs(StructureVariant v) {
+    final p = ExpenseParser.parseStructured(
+      '',
+      _sampleCtrl.text,
+      shopFrom: v.shopFrom,
+      placeFrom: v.placeFrom,
+      paymentFrom: v.paymentFrom,
+      amountFrom: v.amountFrom,
+      currencyFrom: v.currencyFrom,
+    );
+    _spans.clear();
+    _spanForValue(2, p?.shop);
+    _spanForValue(3, p?.address);
+    _spanForValue(4, p?.paymentMethod);
+  }
+
+  /// Widens [value] back to the tapped words that produced it.
+  void _spanForValue(int mode, String? value) {
+    final v = value?.trim() ?? '';
+    if (v.isEmpty) return;
+    final raw = _sampleCtrl.text;
+    var i = raw.toLowerCase().indexOf(v.toLowerCase());
+    if (i < 0) {
+      // The value may have collapsed separators ("SUSHIRO 1U" out of
+      // "SUSHIRO-1U"); fall back to its first and last word.
+      final words = v.split(RegExp(r'\s+'));
+      if (words.length < 2) return;
+      final first = raw.toLowerCase().indexOf(words.first.toLowerCase());
+      final lastWord = words.last.toLowerCase();
+      final lastAt = raw.toLowerCase().indexOf(lastWord, first);
+      if (first < 0 || lastAt < 0) return;
+      i = first;
+      final end = lastAt + lastWord.length;
+      final toks = _tokens.where((t) => t.end > i && t.start < end).toList();
+      if (toks.isEmpty) return;
+      _spans[mode] = TextSpanRange(toks.first.start, toks.last.end);
+      return;
+    }
+    final toks = _tokens
+        .where((t) => t.end > i && t.start < i + v.length)
+        .toList();
+    if (toks.isEmpty) return;
+    _spans[mode] = TextSpanRange(toks.first.start, toks.last.end);
   }
 
   void _cancelVariant() {
@@ -1491,8 +1546,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _currencyFrom = _bakCurrency;
       _structureLocked = _bakLocked;
       _draft = null;
-      _spans.clear();
+      _restoreSelection();
     });
+  }
+
+  void _restoreSelection() {
+    _spans
+      ..clear()
+      ..addAll(_bakSpans);
+    _mode = _bakMode;
+    _bakSpans = {};
   }
 
   void _saveVariant() {
@@ -1525,7 +1588,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _currencyFrom = _bakCurrency;
       _structureLocked = _bakLocked;
       _draft = null;
-      _spans.clear();
+      _restoreSelection();
     });
   }
 
