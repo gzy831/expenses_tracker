@@ -206,4 +206,34 @@ void main() {
       expect(st.address, '1U');
     });
   });
+
+  group('between rules', () {
+    const sample = "You've successfully reloaded RM 50.00 into Touch 'n Go "
+        'Card. View more details now!';
+
+    test('shop stops at the currency', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        sample,
+        shopFrom: 'between:successfully|currency',
+        placeFrom: '',
+        paymentFrom: 'between:into|.',
+      );
+      expect(p, isNotNull);
+      expect(p!.shop, 'reloaded');
+      expect(p.currency, 'RM');
+      expect(p.amount, 50.0);
+    });
+
+    test('payment stops at the sentence punctuation', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        sample,
+        shopFrom: 'between:successfully|currency',
+        placeFrom: '',
+        paymentFrom: 'between:into|.',
+      );
+      expect(p!.paymentMethod, "Touch 'n Go Card");
+    });
+  });
 }

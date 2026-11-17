@@ -251,6 +251,29 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     return w;
   }
 
+  /// Stop marker for a selection ending at [end]: `currency` when the amount
+  /// (or the "RM" in front of it) starts right after, the punctuation that
+  /// comes first ("." after "Touch 'n Go Card"), otherwise the next word.
+  ///
+  /// This is what keeps a value from swallowing the rest of the sentence.
+  String _endFor(int end) {
+    final raw = _sampleCtrl.text;
+    if (end >= raw.length) return '';
+    final punct = RegExp(r'^\s*([.!?,;:|])').firstMatch(raw.substring(end));
+    if (punct != null) return punct.group(1)!;
+    final next = _tokens.where((t) => t.start >= end).toList();
+    if (next.isEmpty) return '';
+    final t = next.first;
+    if (RegExp(r'^[0-9]').hasMatch(t.text)) return 'currency';
+    if (RegExp(
+            r'^(RM|MYR|SGD|USD|EUR|GBP|CNY|RMB|THB|JPY|AUD|INR|¥|€|£|\$)$',
+            caseSensitive: false)
+        .hasMatch(t.text)) {
+      return 'currency';
+    }
+    return t.text;
+  }
+
   /// Tapping defines the structure: the words around the tapped value become
   /// the anchors another notification of the same app will also carry.
   void _recomputeAnchors() {
@@ -279,8 +302,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
     if (shop != null) {
       final w = _wordBefore(shop.start);
-      _shopFromCtrl.text =
-          (w != null && w.length <= 20) ? 'after:$w' : 'amountBefore';
+      final end = _endFor(shop.end);
+      if (w != null && w.length <= 20) {
+        _shopFromCtrl.text = 'between:$w|$end';
+      } else {
+        // Nothing in front of it: the amount still ends the value.
+        _shopFromCtrl.text = end == 'currency' ? 'amountBefore' : 'between:|$end';
+      }
     }
     if (place != null) {
       final between = shop != null && shop.end <= place.start
@@ -290,14 +318,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         _placeFromCtrl.text = 'dash';
       } else {
         final w = _wordBefore(place.start);
-        _placeFromCtrl.text = (w != null && w.length <= 20 && w != 'dash')
-            ? 'after:$w'
-            : 'dash';
+        final end = _endFor(place.end);
+        _placeFromCtrl.text = (w != null && w.length <= 20)
+            ? 'between:$w|$end'
+            : 'between:|$end';
       }
     }
     if (pay != null) {
       final w = _wordBefore(pay.start);
-      if (w != null && w.length <= 20) _paymentFromCtrl.text = 'after:$w';
+      final end = _endFor(pay.end);
+      _paymentFromCtrl.text = 'between:${w != null && w.length <= 20 ? w : ''}|$end';
     }
     setState(() {});
   }
@@ -1185,6 +1215,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     }
     if (s.toLowerCase().startsWith('before:')) {
       return '「${s.substring(s.indexOf(':') + 1)}」前面';
+    }
+    if (s.toLowerCase().startsWith('between:')) {
+      final parts = s.substring(s.indexOf(':') + 1).split('|');
+      final a = parts.first.trim();
+      final b = parts.length > 1 ? parts[1].trim() : '';
+      final from = a.isEmpty ? '开头' : '「$a」后';
+      final to = b.isEmpty
+          ? '标点前'
+          : (b == 'currency' || b == 'amount' ? '货币前' : '「$b」前');
+      return '$from 到 $to';
     }
     return s;
   }

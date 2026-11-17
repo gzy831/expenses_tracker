@@ -106,10 +106,10 @@ class ExpenseParser {
       String paymentFrom, String hay, ParsedExpense? st) {
     var score = 0;
     for (final spec in [shopFrom, placeFrom, paymentFrom]) {
-      final w = anchorWord(spec);
-      if (w == null) continue;
-      if (RegExp(RegExp.escape(w), caseSensitive: false).hasMatch(hay)) {
-        score += 2;
+      for (final w in anchorWords(spec)) {
+        if (RegExp(RegExp.escape(w), caseSensitive: false).hasMatch(hay)) {
+          score += 2;
+        }
       }
     }
     if (st != null && st.shop.isNotEmpty) score += 1;
@@ -177,9 +177,70 @@ class ExpenseParser {
   /// `after:<word>` / `before:<word>` -> word, anything else -> null.
   static String? anchorWord(String spec) {
     final s = spec.trim().toLowerCase();
+    if (_isBetween(s)) {
+      final parts = s.substring(s.indexOf(':') + 1).split('|');
+      final w = parts.first.trim();
+      return w.isEmpty ? null : w;
+    }
     if (!s.startsWith('after:') && !s.startsWith('before:')) return null;
     final w = s.substring(s.indexOf(':') + 1).trim();
     return w.isEmpty ? null : w;
+  }
+
+  /// `between:<start>|<end>`: the value sits right after [start] and stops at
+  /// [end]. [end] may be `currency` / `amount` (the amount already located),
+  /// a word ("View"), or punctuation (".", ",").
+  static bool _isBetween(String spec) =>
+      spec.trim().toLowerCase().startsWith('between:');
+
+  /// All word anchors a spec carries, for scoring which layout fits.
+  static List<String> anchorWords(String spec) {
+    final s = spec.trim().toLowerCase();
+    if (!_isBetween(s)) {
+      final w = anchorWord(s);
+      return w == null ? const [] : [w];
+    }
+    final parts = s.substring(s.indexOf(':') + 1).split('|');
+    final out = <String>[];
+    for (final p in parts) {
+      final w = p.trim();
+      if (w.isEmpty || w == 'currency' || w == 'amount') continue;
+      if (RegExp(r'^[.!?,;:|]$').hasMatch(w)) continue;
+      out.add(w);
+    }
+    return out;
+  }
+
+  /// The text between [start] and the stop marker. Returns null when the start
+  /// word is missing from [raw].
+  static String? _betweenValue(String raw, String spec, int amountStart) {
+    final s = spec.trim();
+    final body = s.substring(s.indexOf(':') + 1);
+    final parts = body.split('|');
+    final startWord = parts.first.trim().toLowerCase();
+    final endWord = (parts.length > 1 ? parts[1] : '').trim().toLowerCase();
+    final lower = raw.toLowerCase();
+    var from = 0;
+    if (startWord.isNotEmpty) {
+      final i = lower.indexOf(startWord);
+      if (i < 0) return null;
+      from = i + startWord.length;
+    }
+    if (from >= raw.length) return null;
+    var to = raw.length;
+    if (endWord == 'currency' || endWord == 'amount') {
+      if (amountStart > from) to = amountStart;
+    } else if (endWord.isNotEmpty) {
+      final i = lower.indexOf(endWord, from);
+      if (i >= 0) to = i;
+    } else {
+      // No end marker: stop at the first punctuation so the tail sentence
+      // ("View more details now!") does not get swallowed.
+      final p = RegExp(r'[.!?,;:|]').firstMatch(raw.substring(from));
+      if (p != null) to = from + p.start;
+    }
+    if (to <= from) return null;
+    return raw.substring(from, to);
   }
 
   /// Which side the anchor is on.
@@ -237,13 +298,19 @@ class ExpenseParser {
     var payment = '';
     var payStart = -1;
     final paymentWord = anchorWord(paymentFrom);
-    if (paymentWord != null) {
+    if (_isBetween(paymentFrom)) {
+      final v = _betweenValue(raw, paymentFrom, m.start);
+      if (v != null) {
+        payStart = lower.indexOf(anchorWord(paymentFrom) ?? '');
+        payment = v.replaceAll(RegExp(r'^[\s:\-–—]+'), '').trim();
+      }
+    } else if (paymentWord != null) {
       final i = lower.indexOf(paymentWord.toLowerCase(), m.end);
       if (i >= 0) {
         payStart = i;
         payment = raw.substring(i + paymentWord.length);
         payment = payment.replaceAll(RegExp(r'^[\s:\-–—]+'), '');
-        payment = payment.split(RegExp(r'[,;|]')).first.trim();
+        payment = payment.split(RegExp(r'[.!?;|,]')).first.trim();
       }
     }
 
@@ -252,7 +319,14 @@ class ExpenseParser {
 
     var segStart = 0;
     var segEnd = raw.length;
-    if (shopWord != null) {
+    String? betweenShop;
+    if (_isBetween(shopFrom)) {
+      betweenShop = _betweenValue(raw, shopFrom, m.start);
+    }
+    if (betweenShop != null) {
+      segStart = 0;
+      segEnd = raw.length;
+    } else if (shopWord != null) {
       // The shop sits after a keyword ("paid to ..."), so the segment starts
       // there and stops where the branch or the card begins.
       final i = lower.indexOf(shopWord.toLowerCase());
@@ -263,7 +337,8 @@ class ExpenseParser {
       segEnd = m.start;
     }
 
-    var shopSeg = raw.substring(segStart, segEnd);
+    var shopSeg =
+        betweenShop ?? raw.substring(segStart, segEnd);
     shopSeg = shopSeg
         .replaceAll(RegExp(r'^[\s:\-–—]+'), '')
         .replaceAll(RegExp(
@@ -272,10 +347,26 @@ class ExpenseParser {
             '')
         .trim();
     shopSeg = shopSeg.replaceAll(RegExp(r'[\s\-–—:|•,*]+$'), '').trim();
+    shopSeg = shopSeg.split(RegExp(r'[.!?]')).first.trim();
 
     var shop = shopSeg;
     var place = '';
-    if (placeWord != null) {
+    if (_isBetween(placeFrom)) {
+      final v = _betweenValue(raw, placeFrom, m.start);
+      if (v != null && betweenShop != null) {
+        // The branch is its own selection: peel it out of the shop segment so
+        // the two do not overwrite each other.
+        place = v.trim();
+        final seg = shopSeg.toLowerCase();
+        final at = seg.indexOf(v.trim().toLowerCase());
+        if (at >= 0) {
+          shop = (shopSeg.substring(0, at) + shopSeg.substring(at + v.trim().length))
+              .replaceAll(RegExp(r'[\s\-–—:|•,]+$'), '')
+              .replaceAll(RegExp(r'^[\s:\-–—]+'), '')
+              .trim();
+        }
+      }
+    } else if (placeWord != null) {
       final j = shopSeg.toLowerCase().lastIndexOf(placeWord.toLowerCase());
       if (j >= 0) {
         shop = shopSeg.substring(0, j).trim();
