@@ -249,9 +249,14 @@ class ExpenseParser {
     final startWord = parts.first.trim().toLowerCase();
     final endWord = (parts.length > 1 ? parts[1] : '').trim().toLowerCase();
     final lower = raw.toLowerCase();
+    // A single punctuation mark ("-" "@" ".") is not a word: it can be glued
+    // to the text ("GRAND-1 UTAMA"), so it is searched literally.
+    final marker = RegExp(r'^[^a-z0-9]$');
     var from = 0;
     if (startWord.isNotEmpty) {
-      final i = indexOfWord(lower, startWord);
+      final i = marker.hasMatch(startWord)
+          ? lower.indexOf(startWord)
+          : indexOfWord(lower, startWord);
       if (i < 0) return null;
       from = i + startWord.length;
     }
@@ -265,7 +270,9 @@ class ExpenseParser {
       final i = raw.indexOf(endWord, from);
       if (i >= 0) to = i;
     } else if (endWord.isNotEmpty) {
-      final i = indexOfWord(lower, endWord, from);
+      final i = marker.hasMatch(endWord)
+          ? lower.indexOf(endWord, from)
+          : indexOfWord(lower, endWord, from);
       if (i >= 0) to = i;
     } else {
       // No end marker: stop at the first punctuation so the tail sentence

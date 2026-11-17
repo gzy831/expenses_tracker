@@ -272,4 +272,22 @@ void main() {
       expect(p.paymentMethod, 'Maybankard 2 Amex Gold Public ending 5730');
     });
   });
+
+  group('glued separators', () {
+    test('a dash written without spaces still ends the shop', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        "You've just spent RM 291.40 at PARKSON GRAND-1 UTAMA PARKSON 1 UTAMA "
+            'LOT G320,F320,1 UTAMA SHOPPING PETALING JAYA with your Maybankard '
+            '2 Amex Gold Public ending 5730.',
+        shopFrom: 'between:at|-',
+        placeFrom: 'between:-|with',
+        paymentFrom: 'between:your|.',
+      );
+      expect(p, isNotNull);
+      expect(p!.shop, 'PARKSON GRAND');
+      expect(p.paymentMethod, 'Maybankard 2 Amex Gold Public ending 5730');
+      expect(p.address.startsWith('1 UTAMA'), isTrue);
+    });
+  });
 }
