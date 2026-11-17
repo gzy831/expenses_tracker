@@ -99,13 +99,12 @@ class ExpenseParser {
   /// card live ("before the amount", "after '-'", "after 'with'"), because one
   /// app writes "SHOP-BRANCH 12.00 with CARD" and another writes
   /// "RM 12.00 paid to SHOP using CARD".
-  /// Scores how well one taught layout fits this notification: a layout whose
-  /// anchor words actually appear in the text beats one that only happens to
-  /// find a number.
-  static int _structureScore(String shopFrom, String placeFrom,
-      String paymentFrom, String hay, ParsedExpense? st) {
+  /// Scores one taught layout against a notification: a layout whose anchor
+  /// words actually appear in the text beats one that only happens to find a
+  /// number.
+  static int layoutScore(StructureVariant v, String hay, ParsedExpense? st) {
     var score = 0;
-    for (final spec in [shopFrom, placeFrom, paymentFrom]) {
+    for (final spec in [v.shopFrom, v.placeFrom, v.paymentFrom]) {
       for (final w in anchorWords(spec)) {
         if (RegExp(RegExp.escape(w), caseSensitive: false).hasMatch(hay)) {
           score += 2;
@@ -117,42 +116,56 @@ class ExpenseParser {
     return score;
   }
 
+  /// Runs every layout and returns the best one plus its index in [layouts].
+  /// Ties go to the earlier entry, so the primary structure keeps its priority.
+  static (int, ParsedExpense?) pickLayout(
+      List<StructureVariant> layouts, String title, String text) {
+    final hay = '$title $text';
+    var bestIndex = -1;
+    ParsedExpense? best;
+    var bestScore = -1;
+    for (var i = 0; i < layouts.length; i++) {
+      final v = layouts[i];
+      final st = parseStructured(
+        title,
+        text,
+        shopFrom: v.shopFrom,
+        placeFrom: v.placeFrom,
+        paymentFrom: v.paymentFrom,
+        amountFrom: v.amountFrom,
+        currencyFrom: v.currencyFrom,
+      );
+      if (st == null || st.amount == null) continue;
+      final score = layoutScore(v, hay, st);
+      if (score > bestScore) {
+        best = st;
+        bestIndex = i;
+        bestScore = score;
+      }
+    }
+    return (bestIndex, best);
+  }
+
+  /// The template's primary structure as a variant, so it can be scored next to
+  /// the extra ones in the same list.
+  static StructureVariant primaryVariant(ParseTemplate t) => StructureVariant(
+        id: 'primary',
+        label: '主结构',
+        sampleText: t.sampleText,
+        shopFrom: t.shopFrom,
+        placeFrom: t.placeFrom,
+        paymentFrom: t.paymentFrom,
+        amountFrom: t.amountFrom,
+        currencyFrom: t.currencyFrom,
+      );
+
   /// Picks the taught layout that fits best out of the template's primary
   /// structure and its extra variants. Returns null when no layout finds an
   /// amount.
   static ParsedExpense? structureWithVariants(
       ParseTemplate tpl, String title, String text) {
-    final hay = '$title $text';
-    ParsedExpense? best;
-    var bestScore = -1;
-
-    void consider(String shopFrom, String placeFrom, String paymentFrom,
-        String amountFrom, String currencyFrom) {
-      final st = parseStructured(
-        title,
-        text,
-        shopFrom: shopFrom,
-        placeFrom: placeFrom,
-        paymentFrom: paymentFrom,
-        amountFrom: amountFrom,
-        currencyFrom: currencyFrom,
-      );
-      if (st == null || st.amount == null) return;
-      var score = _structureScore(shopFrom, placeFrom, paymentFrom, hay, st);
-      // The primary structure wins ties: it is the one taught first.
-      if (score > bestScore) {
-        best = st;
-        bestScore = score;
-      }
-    }
-
-    consider(tpl.shopFrom, tpl.placeFrom, tpl.paymentFrom, tpl.amountFrom,
-        tpl.currencyFrom);
-    for (final v in tpl.variants) {
-      consider(v.shopFrom, v.placeFrom, v.paymentFrom, v.amountFrom,
-          v.currencyFrom);
-    }
-    return best;
+    final layouts = [primaryVariant(tpl), ...tpl.variants];
+    return pickLayout(layouts, title, text).$2;
   }
 
   static ParsedExpense? parseStructured(
@@ -187,7 +200,23 @@ class ExpenseParser {
     return w.isEmpty ? null : w;
   }
 
-  /// `between:<start>|<end>`: the value sits right after [start] and stops at
+  /// Index of [word] in [hay] that is a standalone word, not part of a longer
+  /// one ("to" must not match inside "Touch").
+  static int indexOfWord(String hay, String word, [int from = 0]) {
+    if (word.isEmpty) return -1;
+    var i = hay.indexOf(word, from);
+    while (i >= 0) {
+      final before = i == 0 ? '' : hay[i - 1];
+      final after = i + word.length < hay.length ? hay[i + word.length] : '';
+      final okBefore = !RegExp(r'[a-z0-9]').hasMatch(before);
+      final okAfter = !RegExp(r'[a-z0-9]').hasMatch(after);
+      if (okBefore && okAfter) return i;
+      i = hay.indexOf(word, i + 1);
+    }
+    return -1;
+  }
+
+  /// `between:<start>|<end>: the value sits right after [start] and stops at
   /// [end]. [end] may be `currency` / `amount` (the amount already located),
   /// a word ("View"), or punctuation (".", ",").
   static bool _isBetween(String spec) =>
@@ -222,7 +251,7 @@ class ExpenseParser {
     final lower = raw.toLowerCase();
     var from = 0;
     if (startWord.isNotEmpty) {
-      final i = lower.indexOf(startWord);
+      final i = indexOfWord(lower, startWord);
       if (i < 0) return null;
       from = i + startWord.length;
     }
@@ -230,8 +259,13 @@ class ExpenseParser {
     var to = raw.length;
     if (endWord == 'currency' || endWord == 'amount') {
       if (amountStart > from) to = amountStart;
+    } else if (RegExp(r'^[.!?,;:|]$').hasMatch(endWord)) {
+      // Punctuation is not a word: a plain search is the right one ("." right
+      // after "Card" has a letter in front of it).
+      final i = raw.indexOf(endWord, from);
+      if (i >= 0) to = i;
     } else if (endWord.isNotEmpty) {
-      final i = lower.indexOf(endWord, from);
+      final i = indexOfWord(lower, endWord, from);
       if (i >= 0) to = i;
     } else {
       // No end marker: stop at the first punctuation so the tail sentence
@@ -260,10 +294,10 @@ class ExpenseParser {
     var from = 0;
     var to = raw.length;
     if (_isAfter(spec)) {
-      final i = lower.indexOf(word);
+      final i = indexOfWord(lower, word);
       if (i >= 0) from = i + word.length;
     } else {
-      final i = lower.indexOf(word);
+      final i = indexOfWord(lower, word);
       if (i >= 0) to = i;
     }
     for (final re in [_currencyAmount, _bareDecimal]) {
@@ -305,7 +339,7 @@ class ExpenseParser {
         payment = v.replaceAll(RegExp(r'^[\s:\-–—]+'), '').trim();
       }
     } else if (paymentWord != null) {
-      final i = lower.indexOf(paymentWord.toLowerCase(), m.end);
+      final i = indexOfWord(lower, paymentWord.toLowerCase(), m.end);
       if (i >= 0) {
         payStart = i;
         payment = raw.substring(i + paymentWord.length);
@@ -329,7 +363,7 @@ class ExpenseParser {
     } else if (shopWord != null) {
       // The shop sits after a keyword ("paid to ..."), so the segment starts
       // there and stops where the branch or the card begins.
-      final i = lower.indexOf(shopWord.toLowerCase());
+      final i = indexOfWord(lower, shopWord.toLowerCase());
       if (i >= 0) segStart = i + shopWord.length;
       if (payStart >= 0) segEnd = payStart;
     } else {
@@ -337,8 +371,10 @@ class ExpenseParser {
       segEnd = m.start;
     }
 
-    var shopSeg =
-        betweenShop ?? raw.substring(segStart, segEnd);
+    // An empty spec means the user has not said where the shop lives, so
+    // nothing is guessed from position.
+    var shopSeg = betweenShop ??
+        (shopFrom.trim().isEmpty ? '' : raw.substring(segStart, segEnd));
     shopSeg = shopSeg
         .replaceAll(RegExp(r'^[\s:\-–—]+'), '')
         .replaceAll(RegExp(

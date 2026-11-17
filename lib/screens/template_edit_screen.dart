@@ -118,10 +118,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         text: (e?.ignoreBodyKeywords ?? const []).join(', '));
     _ignoreTitleCtrl = TextEditingController(
         text: (e?.ignoreTitleKeywords ?? const []).join(', '));
-    _shopFromCtrl = TextEditingController(text: e?.shopFrom ?? 'amountBefore');
-    _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? 'dash');
-    _paymentFromCtrl =
-        TextEditingController(text: e?.paymentFrom ?? 'after:with');
+    // Nothing is guessed: until the user taps words for a field it stays
+    // empty, so the preview does not invent a shop / place out of position.
+    _shopFromCtrl = TextEditingController(text: e?.shopFrom ?? '');
+    _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? '');
+    _paymentFromCtrl = TextEditingController(text: e?.paymentFrom ?? '');
     _variants = List.of(e?.variants ?? const <StructureVariant>[]);
     _variantLabelCtrl = TextEditingController();
     _pkg = e?.package ?? widget.initialPackage ?? '';
@@ -171,9 +172,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _ignoreTitleCtrl.text = (t?.ignoreTitleKeywords ?? const []).join(', ');
     _shops = List.of(t?.shops ?? const <ShopEntry>[]);
     _accounts = List.of(t?.paymentRules ?? const <PaymentRule>[]);
-    _shopFromCtrl.text = t?.shopFrom ?? 'amountBefore';
-    _placeFromCtrl.text = t?.placeFrom ?? 'dash';
-    _paymentFromCtrl.text = t?.paymentFrom ?? 'after:with';
+    _shopFromCtrl.text = t?.shopFrom ?? '';
+    _placeFromCtrl.text = t?.placeFrom ?? '';
+    _paymentFromCtrl.text = t?.paymentFrom ?? '';
     _amountFrom = t?.amountFrom ?? 'firstNumber';
     _currencyFrom = t?.currencyFrom ?? 'marker';
     _spans.clear();
@@ -374,15 +375,50 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _recomputeAnchors();
   }
 
-  ParsedExpense? _preview() => ExpenseParser.parseStructured(
-        '',
-        _sampleCtrl.text,
+  /// The primary structure expressed as a variant, so it competes with the
+  /// listing on equal terms.
+  StructureVariant get _primaryAsVariant => StructureVariant(
+        id: 'primary',
+        label: '主结构',
+        sampleText: _sampleCtrl.text,
         shopFrom: _shopFromCtrl.text.trim(),
         placeFrom: _placeFromCtrl.text.trim(),
         paymentFrom: _paymentFromCtrl.text.trim(),
         amountFrom: _amountFrom,
         currencyFrom: _currencyFrom,
       );
+
+  /// Which taught layout this notification actually resolves with, and the
+  /// result. While a new layout is being drafted only that draft is tried.
+  (int, ParsedExpense?) _previewPick() {
+    if (_draft != null) {
+      return (
+        0,
+        ExpenseParser.parseStructured(
+          '',
+          _sampleCtrl.text,
+          shopFrom: _shopFromCtrl.text.trim(),
+          placeFrom: _placeFromCtrl.text.trim(),
+          paymentFrom: _paymentFromCtrl.text.trim(),
+          amountFrom: _amountFrom,
+          currencyFrom: _currencyFrom,
+        )
+      );
+    }
+    return ExpenseParser.pickLayout(
+        [_primaryAsVariant, ..._variants], '', _sampleCtrl.text);
+  }
+
+  ParsedExpense? _preview() => _previewPick().$2;
+
+  String _previewLayoutLabel() {
+    final (index, _) = _previewPick();
+    if (_draft != null) return '这种结构（正在教）';
+    if (index <= 0) return '主结构';
+    return _variants[index - 1].label.isEmpty
+        ? '结构 ${index + 1}'
+        : _variants[index - 1].label;
+  }
 
   // ---- Shop list -------------------------------------------------------
 
@@ -1297,13 +1333,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 ],
               ),
               _specField('店名从哪取', _shopFromCtrl,
-                  hint: 'amountBefore = 金额前面那段；after:to = 「to」后面'),
+                  hint: '留空 = 不取；点原文的店名后自动填好；也可手写 between:to|.'),
               const SizedBox(height: 8),
               _specField('地点从哪取', _placeFromCtrl,
-                  hint: 'dash = 店名里「-」后面；after:at = 「at」后面；留空 = 没有地点'),
+                  hint: '留空 = 不取；点分支名后自动填；dash = 店名里「-」后面'),
               const SizedBox(height: 8),
               _specField('付款方式从哪取', _paymentFromCtrl,
-                  hint: 'after:with = 「with」后面；after:using = 「using」后面'),
+                  hint: '留空 = 不取（用付款账户匹配）；点卡名后自动填 between:into|.'),
             ],
             const SizedBox(height: 10),
             Container(
@@ -1317,8 +1353,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('用这条通知试解析：',
-                      style: TextStyle(fontSize: 11, color: Colors.grey)),
+                  Text('用这条通知试解析（命中 ${_previewLayoutLabel()}）：',
+                      style: const TextStyle(fontSize: 11, color: Colors.grey)),
                   const SizedBox(height: 4),
                   Text(
                     rows.isEmpty ? '解析不出金额，检查一下示例文本。' : rows.join('\n'),
@@ -1435,9 +1471,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           StructureVariant(id: DateTime.now().microsecondsSinceEpoch.toString());
       _variantLabelCtrl.text = editing?.label ?? '';
       _sampleCtrl.text = editing?.sampleText ?? _sampleCtrl.text;
-      _shopFromCtrl.text = editing?.shopFrom ?? 'amountBefore';
-      _placeFromCtrl.text = editing?.placeFrom ?? 'dash';
-      _paymentFromCtrl.text = editing?.paymentFrom ?? 'after:with';
+      _shopFromCtrl.text = editing?.shopFrom ?? '';
+      _placeFromCtrl.text = editing?.placeFrom ?? '';
+      _paymentFromCtrl.text = editing?.paymentFrom ?? '';
       _amountFrom = editing?.amountFrom ?? 'firstNumber';
       _currencyFrom = editing?.currencyFrom ?? 'marker';
       _structureLocked = false;

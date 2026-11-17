@@ -149,4 +149,54 @@ void main() {
       expect(cats.where((c) => c == '日常').length, 1);
     });
   });
+
+  group('ignore rules need keywords', () {
+    test('an ignore template without keywords matches nothing', () {
+      final ign = ParseTemplate(
+        id: 'i1',
+        label: 'TNG',
+        package: 'com.tng.wallet',
+        ignore: true,
+      );
+      expect(ign.matches('You have paid RM8.00 to ANA SUP UTARA.'), isFalse);
+    });
+
+    test('an ignore template with a body keyword still matches', () {
+      final ign = ParseTemplate(
+        id: 'i2',
+        label: 'TNG',
+        package: 'com.tng.wallet',
+        ignore: true,
+        ignoreBodyKeywords: const ['cashback'],
+      );
+      expect(ign.matches('Enjoy RM2 cashback today'), isTrue);
+      expect(ign.matches('You have paid RM8.00 to ANA SUP UTARA.'), isFalse);
+    });
+
+    test('a recording template still matches its own app', () {
+      final rec = ParseTemplate(
+        id: 'r1',
+        label: 'TNG',
+        package: 'com.tng.wallet',
+        generic: true,
+      );
+      expect(rec.matches('You have paid RM8.00 to ANA SUP UTARA.'), isTrue);
+    });
+  });
+
+  group('ignore template must not disable the recording one', () {
+    test('an empty ignore rule does not block the app', () async {
+      await ParseTemplateStore.saveAll([
+        const ParseTemplate(
+            id: 'rec', label: 'TNG', package: 'com.tng.wallet', generic: true),
+        const ParseTemplate(
+            id: 'ign', label: 'TNG ignore', package: 'com.tng.wallet',
+            ignore: true),
+      ]);
+      final d = await ParseTemplateStore.decide('com.tng.wallet',
+          'DuitNow Payment', 'You have paid RM8.00 to ANA SUP UTARA.');
+      expect(d, isNotNull);
+      expect(d!.ignore, isFalse);
+    });
+  });
 }

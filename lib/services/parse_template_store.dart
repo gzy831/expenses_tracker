@@ -402,6 +402,15 @@ class ParseTemplate {
 
   /// Whether this template applies to [combined] (title + body).
   bool matches(String combined) {
+    // An ignore rule that carries no regex at all is nothing but keywords: an
+    // empty one means "not this notification", never "ignore everything this
+    // app sends". Older ignore rules with a regex still match by it.
+    if (ignore) {
+      final hasPatterns = amountPattern.trim().isNotEmpty ||
+          merchantPattern.trim().isNotEmpty ||
+          shopPattern.trim().isNotEmpty;
+      if (!hasPatterns) return hitsIgnoreKeyword('', combined);
+    }
     if (isWildcard) return true;
     // Anchor-based templates (the ones the editor builds by tapping a real
     // notification) carry no regex at all — their rule is "this app + these
@@ -431,6 +440,24 @@ class ParseTemplate {
 
   /// True when a simple ignore keyword hits [title] or [text]. Evaluated
   /// before any extraction so a spam notification never reaches the parser.
+  /// The keyword that made this notification ignored, for telling the user
+  /// exactly which rule ate it. Null when no keyword hits.
+  String? ignoreHitWord(String title, String text) {
+    bool hit(String s, String keyword) {
+      final k = keyword.trim();
+      if (k.isEmpty) return false;
+      return RegExp(RegExp.escape(k), caseSensitive: false).hasMatch(s);
+    }
+
+    for (final k in ignoreTitleKeywords) {
+      if (hit(title, k)) return k;
+    }
+    for (final k in ignoreBodyKeywords) {
+      if (hit('$title $text', k)) return k;
+    }
+    return null;
+  }
+
   bool hitsIgnoreKeyword(String title, String text) {
     bool hit(String s, String keyword) {
       final k = keyword.trim();

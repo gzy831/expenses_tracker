@@ -46,16 +46,41 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
   }
 
   Future<void> _importOne(Map<String, dynamic> m) async {
+    final pkg = (m['package'] ?? '').toString();
+    final title = (m['title'] ?? '').toString();
+    final text = (m['text'] ?? '').toString();
+    // Say why nothing landed: an ignore rule and an unparsable notification
+    // look identical when the only feedback is "没有加进账本".
+    final decision = await ParseTemplateStore.decide(pkg, title, text);
+    if (!mounted) return;
+    String? ignoredBy;
+    if (decision != null) {
+      if (decision.ignore) {
+        ignoredBy = '忽略模板「${decision.label}」';
+      } else {
+        final word = decision.ignoreHitWord(title, text);
+        if (word != null) ignoredBy = '忽略关键词「$word」';
+      }
+    }
+    if (ignoredBy != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('被 $ignoredBy 跳过，没有入账')));
+      return;
+    }
     final expense = await CaptureImporter.import(
-      pkg: (m['package'] ?? '').toString(),
-      title: (m['title'] ?? '').toString(),
-      text: (m['text'] ?? '').toString(),
+      pkg: pkg,
+      title: title,
+      text: text,
       time: (m['time'] as num?)?.toInt(),
     );
     if (!mounted) return;
     if (expense == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('没有加进账本：可能解析不到金额，或被这个 App 的忽略模板跳过')));
+      final label = decision?.label.trim().isNotEmpty == true
+          ? '模板「${decision!.label}」'
+          : '没有任何模板';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('$label 取不到金额：在模板里重新点选一次「金额」，'
+              '或把这条通知的金额位置教给它')));
       return;
     }
     setState(() => _items.remove(m));

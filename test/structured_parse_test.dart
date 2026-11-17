@@ -236,4 +236,21 @@ void main() {
       expect(p!.paymentMethod, "Touch 'n Go Card");
     });
   });
+
+  group('nothing is guessed before the user taps', () {
+    test('empty shop/place/payment specs leave them blank', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        'You have paid RM 8.00 to ANA SUP UTARA.',
+        shopFrom: '',
+        placeFrom: '',
+        paymentFrom: '',
+      );
+      expect(p, isNotNull);
+      expect(p!.amount, 8.0);
+      expect(p.shop, isEmpty);
+      expect(p.address, isEmpty);
+      expect(p.paymentMethod, isEmpty);
+    });
+  });
 }
