@@ -253,4 +253,23 @@ void main() {
       expect(p.paymentMethod, isEmpty);
     });
   });
+
+  group('a tapped branch stops at the tapped words', () {
+    test('between:-|PARKSON keeps only 1 UTAMA', () {
+      final p = ExpenseParser.parseStructured(
+        '',
+        "You've just spent RM 291.40 at PARKSON GRAND - 1 UTAMA PARKSON 1 "
+            'UTAMA LOT G 320, F 320,1 UTAMA SHOPPING PETALING JAYA with your '
+            'Maybankard 2 Amex Gold Public ending 5730. View your receipt now.',
+        shopFrom: 'between:at|GRAND',
+        placeFrom: 'between:-|PARKSON',
+        paymentFrom: 'between:with your|.',
+      );
+      expect(p, isNotNull);
+      expect(p!.amount, 291.40);
+      expect(p.shop, 'PARKSON');
+      expect(p.address, '1 UTAMA');
+      expect(p.paymentMethod, 'Maybankard 2 Amex Gold Public ending 5730');
+    });
+  });
 }

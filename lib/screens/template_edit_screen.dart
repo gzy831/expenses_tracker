@@ -314,14 +314,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       }
     }
     if (place != null) {
-      final between = shop != null && shop.end <= place.start
-          ? sample.substring(shop.end, place.start)
-          : sample.substring(0, place.start);
-      if (between.contains('-') || between.contains('–')) {
-        _placeFromCtrl.text = 'dash';
+      final end = _endFor(place.end);
+      // "…MALL - 1 UTAMA": the separator right before the branch is the
+      // start marker, so the place stops at the tapped words instead of
+      // swallowing the address that follows.
+      final sep = RegExp(r'([-–—@])\s*$')
+          .firstMatch(sample.substring(0, place.start));
+      if (sep != null) {
+        _placeFromCtrl.text = 'between:${sep.group(1)}|$end';
       } else {
         final w = _wordBefore(place.start);
-        final end = _endFor(place.end);
         _placeFromCtrl.text = (w != null && w.length <= 20)
             ? 'between:$w|$end'
             : 'between:|$end';
@@ -1487,6 +1489,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         _applySelectionFromSpecs(editing);
       }
     });
+    // A fresh layout starts from the words already marked in the sample: the
+    // taps are the definition, so the rules below must show what they mean.
+    if (editing == null) _recomputeAnchors();
   }
 
   /// Highlights the words a layout's rules point at, so opening the pencil
