@@ -243,15 +243,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     return false;
   }
 
-  /// A word-like anchor ending right before [start] (separated by spaces only).
+  /// The single word right before [start] — the "left side" of the two words
+  /// that clamp a value. Only one token, so "with your" never turns into
+  /// "PETALING JAYA with your" and pushes the anchor to the wrong place.
   String? _wordBefore(int start) {
     final head = _sampleCtrl.text.substring(0, start);
-    final m = RegExp(r'[A-Za-z][A-Za-z ]{0,20}?\s*[:=]?\s*$').firstMatch(head);
-    final w = (m?.group(0) ?? '').trim();
-    if (w.isEmpty) return null;
-    if (double.tryParse(w) != null) return null;
-    if (w.length > 20) return null;
-    return w;
+    final toks = ParseTemplateStore.tokenize(head);
+    if (toks.isEmpty) return null;
+    final t = toks.last;
+    if (!RegExp(r'^[A-Za-z][A-Za-z]*$').hasMatch(t.text)) return null;
+    if (t.text.length > 20) return null;
+    return t.text;
   }
 
   /// Stop marker for a selection ending at [end]: `currency` when the amount
