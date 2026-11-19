@@ -770,8 +770,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         : _merchantCtrl.text.trim();
 
     if (_isEdit) {
-      final e = widget.expense!;
-      e.amount = amountInRM;
+      final e = widget.expense!;      e.amount = amountInRM;
       e.merchant = merchantToStore;
       e.shop = _showPlaceSections ? _shopCtrl.text.trim() : '';
       e.category = categoryToStore;
@@ -792,9 +791,14 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       e.currency = _currency;
       e.currencyAmount = storedCurAmount;
       e.fxRate = storedFx;
-      await repo.update(e);
+      try {
+        await repo.update(e);
+      } catch (err) {
+        if (mounted) _toast('保存失败：$err');
+        return;
+      }
     } else {
-      await repo.add(Expense(
+      final expenseForSave = Expense(
         amount: amountInRM,
         merchant: merchantToStore,
         shop: _showPlaceSections ? _shopCtrl.text.trim() : '',
@@ -815,7 +819,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         currency: _currency,
         currencyAmount: storedCurAmount,
         fxRate: storedFx,
-      ));
+      );
+      try {
+        await repo.add(expenseForSave);
+      } catch (err) {
+        if (mounted) _toast('保存失败：$err');
+        return;
+      }
     }
     if (mounted) Navigator.of(context).pop(true);
   }
@@ -1227,10 +1237,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           spacing: 8,
           runSpacing: 4,
           children: [
-            if (_payerName.isNotEmpty)
+            // The payer chip only stays in the selected row while they share
+            // the bill; unticking it drops them back into the suggestion
+            // list below, just like every other candidate.
+            if (_payerName.isNotEmpty && _payerParticipates)
               ChoiceChip(
                 label: Text(_payerName),
-                selected: _payerParticipates,
+                selected: true,
                 onSelected: (v) => setState(() => _payerParticipates = v),
               ),
             for (var i = 0; i < _participants.length; i++)
