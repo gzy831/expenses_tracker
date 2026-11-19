@@ -116,6 +116,10 @@ class LocationService {
 
   static bool get hasLastPosition => _lastLat != null && _lastLng != null;
 
+  /// Last cached position, reused as the distance bias when a fresh fix is not
+  /// worth waiting for (notification path, quick searches).
+  static (double?, double?) get lastPosition => (_lastLat, _lastLng);
+
   /// Returns (lat, lng). Both are null when the user denies permission, the
   /// service is off, or the lookup fails.
   static Future<(double?, double?)> getCurrent() async {

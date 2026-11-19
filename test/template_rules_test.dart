@@ -199,4 +199,52 @@ void main() {
       expect(d!.ignore, isFalse);
     });
   });
+
+
+
+group('shop list upsert from the record screen', () {
+  const pkg = 'com.mae.life';
+
+  test('adds an entry, then updates the same shop by normalized match', () async {
+    await ParseTemplateStore.upsertShopEntry(
+      pkg,
+      const ShopEntry(
+        match: 'PARKSON-1U',
+        name: 'PARKSON',
+        address: '1U',
+        category: '购物',
+        subCategory: '服饰',
+      ),
+    );
+    var all = await ParseTemplateStore.getAll();
+    expect(all.length, 1);
+    var e = all.first.shops.single;
+    expect(e.name, 'PARKSON');
+
+    // Different dash / spacing must still resolve to the same entry.
+    await ParseTemplateStore.upsertShopEntry(
+      pkg,
+      const ShopEntry(
+        match: 'PARKSON 1U',
+        name: 'Parkson Grand 1 Utama',
+        address: 'Petaling Jaya',
+        category: '购物',
+        subCategory: '服饰',
+      ),
+    );
+    all = await ParseTemplateStore.getAll();
+    expect(all.first.shops.length, 1);
+    e = all.first.shops.single;
+    expect(e.name, 'Parkson Grand 1 Utama');
+    expect(e.address, 'Petaling Jaya');
+  });
+
+  test('returns false when the package is empty', () async {
+    final ok = await ParseTemplateStore.upsertShopEntry(
+      '',
+      const ShopEntry(match: 'X'),
+    );
+    expect(ok, false);
+  });
+});
 }

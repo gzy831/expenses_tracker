@@ -4,6 +4,7 @@ import 'payment_accounts.dart';
 import 'location_service.dart';
 import 'parse_template_store.dart';
 import 'shop_rules.dart';
+import 'place_store.dart';
 
 /// Result of parsing a captured payment notification.
 class ParsedExpense {
@@ -117,6 +118,20 @@ class ExpenseParser {
   }
 
   /// Runs every layout and returns the best one plus its index in [layouts].
+  /// A web hit is accepted only when it is nearby and its name shares a
+  /// significant word with the shop the notification mentioned; otherwise the
+  /// raw text stays untouched rather than being renamed to a faraway match.
+  static bool _placeConfident(String rawShop, PlaceCandidate p) {
+    if (p.distanceKm != null && p.distanceKm! > 15) return false;
+    final raw = ShopEntry.normalizeMatch(rawShop)
+        .split(' ')
+        .where((w) => w.length > 2)
+        .toSet();
+    if (raw.isEmpty) return p.address.trim().isNotEmpty;
+    final name = ShopEntry.normalizeMatch(p.name).split(' ').toSet();
+    return raw.any(name.contains);
+  }
+
   /// Ties go to the earlier entry, so the primary structure keeps its priority.
   static (int, ParsedExpense?) pickLayout(
       List<StructureVariant> layouts, String title, String text) {
@@ -499,6 +514,7 @@ class ExpenseParser {
     }
     if (tpl != null) {
       try {
+        ShopEntry? hit;
         if (tpl.generic) {
           final st = tpl.variants.isEmpty
               ? parseStructured(
@@ -514,7 +530,6 @@ class ExpenseParser {
           if (st != null) {
             // Template pins only what it should pin; the rest is positional.
             final rawAll = '$title $text';
-            ShopEntry? hit;
             for (final sh in tpl.shops) {
               if (sh.hits(rawAll) &&
                   (hit == null || sh.match.length > hit.match.length)) {
@@ -578,46 +593,58 @@ class ExpenseParser {
 
         // (matched above)
 
-        // Place hint -> real address: search "<shop> <hint>" (e.g.
-        // "SUSHIRO 1U") and keep the first hit. Best-effort with a short
-        // budget so a slow network never stalls the notification path; the
-        // raw hint stays if the lookup fails.
+        // Local lists win: a matched template shop entry or a saved place
+        // already carry the real name/address, so the web lookup must not
+        // override them. Only when nothing local matched do we ask the
+        // online sources, and only a confident nearby hit is accepted.
+        final savedHere = await PlaceStore.forShop(base.shop.trim());
+        final locallyMatched = hit != null || savedHere.isNotEmpty;
         final wantsPlace = tpl.placeRules.isNotEmpty ||
             tpl.placeQuery.trim().isNotEmpty ||
             tpl.generic;
-        if (wantsPlace &&
+        if (!locallyMatched &&
+            wantsPlace &&
             tpl.placeAddress.trim().isEmpty &&
-            tpl.placeLat == null &&
-            base.address.trim().isNotEmpty) {
+            tpl.placeLat == null) {
           final hint = base.address.trim();
-          // A keyword lifted from the message is combined with the shop name
-          // ("SUSHIRO 1U"); a fixed query is used as typed; a structural
-          // template combines the shop with the branch it just split off.
           final q = (tpl.placeRules.isNotEmpty || tpl.generic)
               ? '${base.shop.trim()} $hint'.trim()
               : hint;
-          try {
-            final res = await LocationService.searchPlaces(q, limit: 3)
-                .timeout(const Duration(seconds: 8));
-            if (res.places.isNotEmpty) {
-              final p0 = res.places.first;
-              if (p0.address.trim().isNotEmpty) {
-                base = ParsedExpense(
-                  amount: base.amount,
-                  merchant: base.merchant,
-                  category: base.category,
-                  subCategory: base.subCategory,
-                  paymentMethod: base.paymentMethod,
-                  currency: base.currency,
-                  shop: base.shop,
-                  address: p0.address.trim(),
-                  lat: p0.lat,
-                  lng: p0.lng,
-                );
+          if (q.isNotEmpty) {
+            final (lat, lng) = LocationService.lastPosition;
+            try {
+              final res = await LocationService.searchPlaces(q,
+                      lat: lat, lng: lng, limit: 3)
+                  .timeout(const Duration(seconds: 8));
+              if (!res.farOnly && res.places.isNotEmpty) {
+                PlaceCandidate? best;
+                for (final p in res.places) {
+                  if (_placeConfident(base.shop, p)) {
+                    best = p;
+                    break;
+                  }
+                }
+                if (best != null) {
+                  final realName = best.name.trim();
+                  base = ParsedExpense(
+                    amount: base.amount,
+                    merchant: realName.isNotEmpty ? realName : base.merchant,
+                    category: base.category,
+                    subCategory: base.subCategory,
+                    paymentMethod: base.paymentMethod,
+                    currency: base.currency,
+                    shop: realName.isNotEmpty ? realName : base.shop,
+                    address: best.address.trim().isNotEmpty
+                        ? best.address.trim()
+                        : base.address,
+                    lat: best.lat,
+                    lng: best.lng,
+                  );
+                }
               }
+            } catch (_) {
+              // keep the hint as-is
             }
-          } catch (_) {
-            // keep the hint as-is
           }
         }
       } catch (_) {

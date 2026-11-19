@@ -417,6 +417,88 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _toast('已保存店名与地点');
   }
 
+  /// Save the shop / place / category / sub-category currently on the form into
+  /// this app's shop list, and apply them straight to the record being edited.
+  Future<void> _saveShopToList() async {
+    final rawShop = _shopCtrl.text.trim();
+    if (rawShop.isEmpty) {
+      _toast('先填写店名再存进清单');
+      return;
+    }
+    final shopCtrl = TextEditingController(text: rawShop);
+    final addrCtrl = TextEditingController(text: _locationCtrl.text.trim());
+    final catCtrl = TextEditingController(text: _category);
+    final subCtrl = TextEditingController(text: _subCtrl.text.trim());
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('存进店名清单'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: shopCtrl, decoration: const InputDecoration(labelText: '店名')),
+            const SizedBox(height: 8),
+            TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: '地点 / 地址')),
+            const SizedBox(height: 8),
+            TextField(controller: catCtrl, decoration: const InputDecoration(labelText: '分类')),
+            const SizedBox(height: 8),
+            TextField(controller: subCtrl, decoration: const InputDecoration(labelText: '子分类')),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final newShop = shopCtrl.text.trim();
+    if (newShop.isEmpty) {
+      _toast('店名不能为空');
+      return;
+    }
+    final newAddr = addrCtrl.text.trim();
+    final newCat = catCtrl.text.trim();
+    final newSub = subCtrl.text.trim();
+    final pkg = (widget.expense?.sourcePkg ?? '').trim();
+    final entry = ShopEntry(
+      match: newShop,
+      name: newShop,
+      address: newAddr,
+      category: newCat,
+      subCategory: newSub,
+      lat: _locationLat,
+      lng: _locationLng,
+    );
+    final inTpl = await ParseTemplateStore.upsertShopEntry(pkg, entry);
+    await PlaceStore.upsert(SavedPlace(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      shop: newShop,
+      address: newAddr,
+      lat: _locationLat,
+      lng: _locationLng,
+    ));
+    if (!mounted) return;
+    setState(() {
+      _shopCtrl.text = newShop;
+      _locationCtrl.text = newAddr;
+      if (newCat.isNotEmpty) _category = ExpenseCategory.safe(newCat);
+      _subCtrl.text = newSub;
+    });
+    if (newSub.isNotEmpty) {
+      await CatalogStore.addSubCategory(_category, newSub);
+      final subs = await CatalogStore.getSubCategories();
+      if (mounted) setState(() => _subMap = subs);
+    }
+    _toast(inTpl
+        ? '已存进店名清单，并应用到本条记录'
+        : '已保存地点；此 App 还没有模板，店名清单待建模板后生效');
+  }
+
   // ---- Split groups -------------------------------------------------------
 
   /// Even split with cent-level rounding: base = floor(total/n), the remaining
@@ -824,6 +906,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                   onPressed: _searchingPlace ? null : _pickPlace,
                   icon: const Icon(Icons.search),
                   tooltip: '搜索并保存门店地点',
+                ),
+                IconButton.filledTonal(
+                  onPressed: _saveShopToList,
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  tooltip: '把店名/地点/分类存进清单',
                 ),
               ],
             ),

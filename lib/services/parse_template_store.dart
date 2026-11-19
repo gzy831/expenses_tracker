@@ -720,6 +720,47 @@ class ParseTemplateStore {
     return outgoing;
   }
 
+  /// Add or update one shop entry in the recording template of [pkg].
+  ///
+  /// Used from the edit-record screen: the shop, address, category and
+  /// sub-category already on the form are saved so the next notification from
+  /// this app matches this entry locally. Returns false when there is no
+  /// recording template for the app and [pkg] is empty.
+  static Future<bool> upsertShopEntry(String pkg, ShopEntry entry) async {
+    final all = await getAll();
+    var idx = all.indexWhere((t) => t.package.trim() == pkg.trim() && !t.ignore);
+    if (idx < 0) {
+      if (pkg.trim().isEmpty) return false;
+      final tpl = ParseTemplate(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        label: pkg.trim(),
+        package: pkg.trim(),
+        generic: true,
+      );
+      all.add(tpl);
+      idx = all.length - 1;
+    }
+    final tpl = all[idx];
+    final key = entry.normalizedKey;
+    final shops = List.of(tpl.shops);
+    final sIdx = shops.indexWhere((s) => s.normalizedKey == key);
+    if (sIdx >= 0) {
+      shops[sIdx] = shops[sIdx].copyWith(
+        name: entry.name,
+        address: entry.address,
+        category: entry.category,
+        subCategory: entry.subCategory,
+        lat: entry.lat,
+        lng: entry.lng,
+      );
+    } else {
+      shops.add(entry);
+    }
+    all[idx] = tpl.copyWith(shops: shops);
+    await saveAll(all);
+    return true;
+  }
+
   static Future<void> saveAll(List<ParseTemplate> list) async {
     final sp = await SharedPreferences.getInstance();
     await sp.setString(_key, jsonEncode(list.map((e) => e.toJson()).toList()));
