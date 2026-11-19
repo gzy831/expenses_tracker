@@ -196,11 +196,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   /// per-person statistics agree with the list screen.
   String get _payerName => _effectivePayer.isEmpty ? '我' : _effectivePayer;
 
-  /// People that can be picked as the payer: everyone remembered plus the
-  /// current participants, except the payer already on the form.
-  List<String> get _payerSuggestions {
-    final pool = <String>{..._knownPeople, ..._participants};
-    return pool.where((p) => p.trim().isNotEmpty && p != _payerName).toList();
+  /// Everyone available to pick as payer or participant, kept stable across
+  /// switches: the configured default payer, remembered people, current
+  /// participants and the current payer.
+  List<String> get _allPeople {
+    final pool = <String>{};
+    if (_defaultPayer.isNotEmpty) pool.add(_defaultPayer);
+    pool.addAll(_knownPeople);
+    pool.addAll(_participants);
+    if (_effectivePayer.isNotEmpty) pool.add(_payerName);
+    return pool.where((p) => p.trim().isNotEmpty).toList();
   }
 
   /// People available for split groups: the payer plus every participant.
@@ -393,12 +398,17 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   /// Pick a known person as the payer. The chosen name leaves the participant
-  /// list; the new payer defaults to also sharing the bill — untick the payer
-  /// chip later if they only fronted the money.
-  void _setPayer(String name) {
-    final n = name.trim();
+  /// list; the previous payer falls back into the participants as a normal
+  /// member so nobody disappears. The new payer defaults to also sharing the
+  /// bill — untick their chip later if they only fronted the money.
+  void _setPayer(String? name) {
+    final n = (name ?? '').trim();
     if (n.isEmpty) return;
+    final old = _payerCtrl.text.trim();
     setState(() {
+      if (old.isNotEmpty && old != n && !_participants.contains(old)) {
+        _participants.add(old);
+      }
       _payerCtrl.text = n;
       _participants.remove(n);
       _payerParticipates = true;
@@ -407,6 +417,35 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     if (!_knownPeople.contains(n)) {
       setState(() => _knownPeople = [..._knownPeople, n]);
     }
+  }
+
+  Future<void> _addPayerDialog() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增付款人'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入姓名'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.isEmpty) return;
+    CatalogStore.addParticipant(name);
+    if (!_knownPeople.contains(name)) {
+      setState(() => _knownPeople = [..._knownPeople, name]);
+    }
+    _setPayer(name);
   }
 
   void _removeParticipant(int index) {
@@ -1067,35 +1106,23 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextFormField(
-                  controller: _payerCtrl,
+                DropdownButtonFormField<String>(
+                  initialValue: _allPeople.contains(_payerName) ? _payerName : null,
                   decoration: InputDecoration(
                     labelText: _isTransfer ? '从（谁付的钱）' : '付款人',
                     prefixIcon: const Icon(Icons.person),
                     border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.add_circle_outline),
+                      tooltip: '新增付款人',
+                      onPressed: _addPayerDialog,
+                    ),
                   ),
-                  onChanged: (v) {
-                    final n = v.trim();
-                    setState(() {
-                      if (n.isNotEmpty) _participants.remove(n);
-                    });
-                  },
+                  items: _allPeople
+                      .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                      .toList(),
+                  onChanged: _setPayer,
                 ),
-                if (_payerSuggestions.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      for (final p in _payerSuggestions)
-                        ActionChip(
-                          avatar: const Icon(Icons.person, size: 14),
-                          label: Text(p, style: const TextStyle(fontSize: 12)),
-                          onPressed: () => _setPayer(p),
-                        ),
-                    ],
-                  ),
-                ],
               ],
             ),
             if (_isTransfer) ...[
@@ -1174,9 +1201,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Widget _buildParticipants() {
-    final suggestionPool = <String>{..._knownPeople};
-    if (_effectivePayer.isNotEmpty) suggestionPool.add(_payerName);
-    final suggestions = suggestionPool
+    final suggestions = _allPeople
         .where((p) =>
             p.trim().isNotEmpty &&
             !_participants.contains(p) &&
@@ -1204,8 +1229,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           children: [
             if (_payerName.isNotEmpty)
               ChoiceChip(
-                avatar: const Icon(Icons.person, size: 16),
-                label: Text('付款人 $_payerName'),
+                label: Text(_payerName),
                 selected: _payerParticipates,
                 onSelected: (v) => setState(() => _payerParticipates = v),
               ),
