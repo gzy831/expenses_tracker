@@ -8,6 +8,7 @@ Expense _bill({
   required List<String> participants,
   required DateTime at,
   List<SplitGroup> splits = const [],
+  bool payerParticipates = true,
 }) =>
     Expense(
       amount: amount,
@@ -17,6 +18,7 @@ Expense _bill({
       createdAt: at.millisecondsSinceEpoch,
       payer: payer,
       participants: participants,
+      payerParticipates: payerParticipates,
       splits: splits,
     );
 
@@ -52,8 +54,37 @@ void main() {
     expect(book.owedToMe('我')['P2'], closeTo(20, 0.001));
   });
 
-  test('explicit split groups use their own people', () {
+  test('payer who does not participate bears no share; participants split all', () {
     final book = DebtBook.build([
+      _bill(
+        amount: 60,
+        payer: '我',
+        participants: ['P1', 'P2'],
+        at: DateTime(2026, 9, 10),
+        payerParticipates: false,
+      ),
+    ]);
+    expect(book.owedToMe('我')['P1'], closeTo(30, 0.001));
+    expect(book.owedToMe('我')['P2'], closeTo(30, 0.001));
+  });
+
+  test('payer name duplicated in participants is counted only once', () {
+    final e = _bill(
+      amount: 60,
+      payer: '我',
+      participants: ['我', 'P1'],
+      at: DateTime(2026, 9, 10),
+    );
+    expect(e.splitCount, 2);
+    final shares = e.personShares();
+    expect(shares['我'], closeTo(30, 0.001));
+    expect(shares['P1'], closeTo(30, 0.001));
+
+    final book = DebtBook.build([e]);
+    expect(book.owedToMe('我')['P1'], closeTo(30, 0.001));
+  });
+
+  test('explicit split groups use their own people', () {    final book = DebtBook.build([
       _bill(
         amount: 60,
         payer: '我',

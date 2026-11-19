@@ -50,6 +50,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late double? _locationLat;
   late double? _locationLng;
   late List<String> _participants;
+  /// Whether the payer also shares the bill. Defaults on; the payer chip in
+  /// the participant section toggles it off when the payer only fronted money.
+  late bool _payerParticipates;
   late DateTime _date;
   late TimeOfDay _time;
   bool _locating = false;
@@ -112,6 +115,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _locationLat = e?.locationLat;
     _locationLng = e?.locationLng;
     _participants = List.of(e?.participants ?? const []);
+    _payerParticipates = e?.payerParticipates ?? true;
     _splits = (e?.splits ?? const []).map((g) => g.copy()).toList();
     _splitCtrls = _splits
         .map((g) => TextEditingController(text: g.amount.toStringAsFixed(2)))
@@ -191,6 +195,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   /// Identity of "我" in split groups — must match [_effectivePayer] so the
   /// per-person statistics agree with the list screen.
   String get _payerName => _effectivePayer.isEmpty ? '我' : _effectivePayer;
+
+  /// People that can be picked as the payer: everyone remembered plus the
+  /// current participants, except the payer already on the form.
+  List<String> get _payerSuggestions {
+    final pool = <String>{..._knownPeople, ..._participants};
+    return pool.where((p) => p.trim().isNotEmpty && p != _payerName).toList();
+  }
 
   /// People available for split groups: the payer plus every participant.
   List<String> get _peoplePool {
@@ -350,6 +361,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 
   void _addParticipant() {    final name = _participantCtrl.text.trim();
     if (name.isEmpty) return;
+    // The payer is represented by the payer toggle chip, not a participant row.
+    if (name == _payerName) {
+      setState(() => _payerParticipates = true);
+      _participantCtrl.clear();
+      return;
+    }
     setState(() {
       if (!_participants.contains(name)) _participants.add(name);
       _participantCtrl.clear();
@@ -362,9 +379,34 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   void _addExistingPerson(String name) {
+    final n = name.trim();
+    if (n.isEmpty) return;
+    // Tapping the payer's own name from the suggestions just ticks the payer
+    // chip back on; it is not stored as a separate participant.
+    if (n == _payerName) {
+      setState(() => _payerParticipates = true);
+      return;
+    }
     setState(() {
-      if (!_participants.contains(name)) _participants.add(name);
+      if (!_participants.contains(n)) _participants.add(n);
     });
+  }
+
+  /// Pick a known person as the payer. The chosen name leaves the participant
+  /// list; the new payer defaults to also sharing the bill — untick the payer
+  /// chip later if they only fronted the money.
+  void _setPayer(String name) {
+    final n = name.trim();
+    if (n.isEmpty) return;
+    setState(() {
+      _payerCtrl.text = n;
+      _participants.remove(n);
+      _payerParticipates = true;
+    });
+    CatalogStore.addParticipant(n);
+    if (!_knownPeople.contains(n)) {
+      setState(() => _knownPeople = [..._knownPeople, n]);
+    }
   }
 
   void _removeParticipant(int index) {
@@ -681,6 +723,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         _isExpenseKind ? _splits.map((g) => g.copy()).toList() : <SplitGroup>[];
     final participantsToStore =
         _isExpenseKind ? List.of(_participants) : <String>[];
+    final payerParticipatesToStore =
+        _isExpenseKind ? _payerParticipates : true;
 
     final merchantToStore = _showPlaceSections
         ? _shopCtrl.text.trim()
@@ -704,6 +748,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       e.locationLng = _showPlaceSections ? _locationLng : null;
       e.payer = _payerCtrl.text.trim();
       e.participants = participantsToStore;
+      e.payerParticipates = payerParticipatesToStore;
       e.splits = splitsToStore;
       e.currency = _currency;
       e.currencyAmount = storedCurAmount;
@@ -726,6 +771,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         locationLng: _showPlaceSections ? _locationLng : null,
         payer: _effectivePayer,
         participants: participantsToStore,
+        payerParticipates: payerParticipatesToStore,
         splits: splitsToStore,
         currency: _currency,
         currencyAmount: storedCurAmount,
@@ -1018,14 +1064,39 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 ],
               ),
             if (_showPlaceSections) const SizedBox(height: 16),
-            TextFormField(
-              controller: _payerCtrl,
-              decoration: InputDecoration(
-                labelText: _isTransfer ? '从（谁付的钱）' : '付款人',
-                prefixIcon: const Icon(Icons.person),
-                border: const OutlineInputBorder(),
-              ),
-              onChanged: (_) => setState(() {}),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextFormField(
+                  controller: _payerCtrl,
+                  decoration: InputDecoration(
+                    labelText: _isTransfer ? '从（谁付的钱）' : '付款人',
+                    prefixIcon: const Icon(Icons.person),
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (v) {
+                    final n = v.trim();
+                    setState(() {
+                      if (n.isNotEmpty) _participants.remove(n);
+                    });
+                  },
+                ),
+                if (_payerSuggestions.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final p in _payerSuggestions)
+                        ActionChip(
+                          avatar: const Icon(Icons.person, size: 14),
+                          label: Text(p, style: const TextStyle(fontSize: 12)),
+                          onPressed: () => _setPayer(p),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
             ),
             if (_isTransfer) ...[
               const SizedBox(height: 16),
@@ -1103,9 +1174,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Widget _buildParticipants() {
-    final suggestions = _knownPeople
-        .where((p) => !_participants.contains(p) && p != _payerName)
+    final suggestionPool = <String>{..._knownPeople};
+    if (_effectivePayer.isNotEmpty) suggestionPool.add(_payerName);
+    final suggestions = suggestionPool
+        .where((p) =>
+            p.trim().isNotEmpty &&
+            !_participants.contains(p) &&
+            (!_payerParticipates || p != _payerName))
         .toList();
+    final sharingCount =
+        _participants.length + (_payerParticipates ? 1 : 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1114,8 +1192,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             const Icon(Icons.group, size: 20),
             const SizedBox(width: 6),
             const Text('参与人', style: TextStyle(fontWeight: FontWeight.w600)),
-            if (_participants.isNotEmpty)
-              Text('  · 共 ${_participants.length + 1} 人',
+            if (sharingCount > 0)
+              Text('  · 共 $sharingCount 人',
                   style: const TextStyle(fontSize: 12, color: Colors.grey)),
           ],
         ),
@@ -1124,6 +1202,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           spacing: 8,
           runSpacing: 4,
           children: [
+            if (_payerName.isNotEmpty)
+              ChoiceChip(
+                avatar: const Icon(Icons.person, size: 16),
+                label: Text('付款人 $_payerName'),
+                selected: _payerParticipates,
+                onSelected: (v) => setState(() => _payerParticipates = v),
+              ),
             for (var i = 0; i < _participants.length; i++)
               InputChip(
                 label: Text(_participants[i]),
@@ -1195,7 +1280,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         ),
         if (_splits.isEmpty)
           const Text(
-            '未启用分账：整单按「付款人 + 参与人」平均分摊。\n'
+            '未启用分账：整单按上面选中的参与人平均分摊；付款人可在参与人区取消勾选，只代付不分摊。\n'
             '需要「40 由我和 A 平分、20 由 B 和 C 平分」这种拆法时，打开右上开关。',
             style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
           )

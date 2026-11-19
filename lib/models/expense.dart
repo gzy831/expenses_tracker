@@ -94,6 +94,10 @@ class Expense {
   double? locationLng;
   String payer; // who paid
   List<String> participants; // people splitting the bill (excl. payer)
+  /// Whether the payer also bears a share of the bill. Defaults to true; when
+  /// false the payer fronted the money but does not split the cost, so the
+  /// whole bill is borne by [participants].
+  bool payerParticipates;
   List<SplitGroup> splits; // optional explicit split groups
   String currency; // 'RM', 'USD', 'CNY' ...
   double? currencyAmount; // original amount in [currency] (null => == amount)
@@ -119,6 +123,7 @@ class Expense {
     this.locationLng,
     this.payer = '',
     this.participants = const [],
+    this.payerParticipates = true,
     this.splits = const [],
     this.currency = 'RM',
     this.currencyAmount,
@@ -149,6 +154,7 @@ class Expense {
       locationLng: (m['location_lng'] as num?)?.toDouble(),
       payer: (m['payer'] as String?) ?? '',
       participants: _decodeList(m['participants'] as String?),
+      payerParticipates: _decodeBool(m['payer_participates'], true),
       splits: _decodeSplits(m['splits'] as String?),
       currency: cur,
       currencyAmount: curAmount?.toDouble(),
@@ -176,11 +182,19 @@ class Expense {
         'location_lng': locationLng,
         'payer': payer,
         'participants': jsonEncode(participants),
+        'payer_participates': payerParticipates,
         'splits': jsonEncode(splits.map((e) => e.toJson()).toList()),
         'currency': currency,
         'currency_amount': currencyAmount,
         'fx_rate': fxRate,
       };
+
+  static bool _decodeBool(Object? raw, bool fallback) {
+    if (raw is bool) return raw;
+    if (raw is num) return raw != 0;
+    if (raw is String) return raw == '1' || raw.toLowerCase() == 'true';
+    return fallback;
+  }
 
   static List<String> _decodeList(String? raw) {
     if (raw == null || raw.isEmpty) return const [];
@@ -226,8 +240,18 @@ class Expense {
   /// Original amount in the recorded currency (falls back to [amount]).
   double get amountInCurrency => currencyAmount ?? amount;
 
-  /// Total number of people splitting the bill (payer + participants).
-  int get splitCount => 1 + participants.length;
+  /// Total number of people splitting the bill. The payer counts only when
+  /// Total number of people splitting the bill. The payer counts only when
+  /// [payerParticipates] is true; otherwise the participants split the bill.
+  /// The payer name and participant list are de-duplicated so a name that
+  /// appears on both sides is never counted twice.
+  int get splitCount {
+    final people = <String>{};
+    if (payerParticipates) people.add(payerName);
+    people.addAll(participants);
+    final n = people.length;
+    return n <= 0 ? 1 : n;
+  }
 
   /// Amount each person owes for the simple AA case.
   double get splitPerPerson => splitCount <= 0 ? amount : amount / splitCount;
@@ -263,11 +287,16 @@ class Expense {
       }
       return out;
     }
-    final people = <String>[payerName];
+    final people = <String>[];
+    if (payerParticipates) people.add(payerName);
     for (final p in participants) {
       if (!people.contains(p)) people.add(p);
     }
-    final each = people.isEmpty ? amount : amount / people.length;
+    if (people.isEmpty) {
+      out[payerName] = amount;
+      return out;
+    }
+    final each = amount / people.length;
     for (final p in people) {
       out[p] = each;
     }
