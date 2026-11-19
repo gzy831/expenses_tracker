@@ -6,7 +6,7 @@ class DatabaseHelper {
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
 
-  static const int _version = 5;
+  static const int _version = 6;
 
   Database? _db;
 
@@ -42,6 +42,7 @@ class DatabaseHelper {
             location_lng REAL,
             payer TEXT NOT NULL DEFAULT '',
             participants TEXT NOT NULL DEFAULT '[]',
+            payer_participates INTEGER NOT NULL DEFAULT 1,
             splits TEXT NOT NULL DEFAULT '[]',
             currency TEXT NOT NULL DEFAULT 'RM',
             currency_amount REAL,
@@ -96,6 +97,12 @@ class DatabaseHelper {
               "ALTER TABLE expenses ADD COLUMN counterparty TEXT NOT NULL DEFAULT ''");
           await db.execute(
               'CREATE INDEX IF NOT EXISTS idx_expenses_kind ON expenses(kind)');
+        }
+        if (oldVersion < 6) {
+          // Whether the payer also shares the bill. Existing rows predate the
+          // toggle, so default to participating (1) to keep old debt splits.
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN payer_participates INTEGER NOT NULL DEFAULT 1");
         }
       },
     );
