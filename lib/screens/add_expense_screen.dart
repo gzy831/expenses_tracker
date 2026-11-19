@@ -1348,7 +1348,9 @@ class _ShopListSaveResult {
 
 /// Sheet that mirrors the template editor: the raw notification is shown as
 /// tappable words, so the shop and place can be picked straight off the
-/// message; category / sub-category are chosen from the local catalog.
+/// message; category / sub-category are chosen from the local catalog. A
+/// search button opens the same place picker used on the record screen, so a
+/// remote hit can correct the shop name and address too.
 class _ShopListSaveSheet extends StatefulWidget {
   final String initialShop;
   final String initialAddress;
@@ -1381,6 +1383,10 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
   late final TextEditingController _addrCtrl;
   late final TextEditingController _subCtrl;
   late String _category;
+  late List<String> _cats;
+  late Map<String, List<String>> _subMap;
+  double? _lat;
+  double? _lng;
 
   /// 0 = shop, 1 = place — which field the next tap annotates.
   int _mode = 0;
@@ -1409,6 +1415,10 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
     _addrCtrl = TextEditingController(text: widget.initialAddress);
     _subCtrl = TextEditingController(text: widget.initialSub);
     _category = widget.initialCategory;
+    _cats = List.of(widget.cats);
+    _subMap = Map.of(widget.subMap);
+    _lat = widget.lat;
+    _lng = widget.lng;
   }
 
   @override
@@ -1449,10 +1459,114 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
     _syncFromSpan();
   }
 
+  /// Search saved places and nearby web candidates; the chosen one corrects
+  /// both the shop name and the address, and carries its coordinates.
+  Future<void> _openPlacePicker() async {
+    final chosen = await showModalBottomSheet<PlaceCandidate>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _PlacePickerSheet(
+        initialQuery: _shopCtrl.text.trim(),
+        lat: _lat,
+        lng: _lng,
+      ),
+    );
+    if (chosen == null) return;
+    var address = chosen.address.trim();
+    if (address.isEmpty && chosen.lat != null && chosen.lng != null) {
+      address = await LocationService.reverseGeocode(chosen.lat!, chosen.lng!);
+    }
+    if (address.isEmpty) address = chosen.name;
+    if (!mounted) return;
+    setState(() {
+      _shopCtrl.text = chosen.name;
+      _addrCtrl.text = address;
+      _lat = chosen.lat;
+      _lng = chosen.lng;
+    });
+  }
+
+  Future<void> _addCategory() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新增分类'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '分类名称',
+            hintText: '例如 宠物 / 礼物',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await CatalogStore.addCategory(name);
+    final cats = await CatalogStore.getCategories();
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _cats = cats;
+      _subMap = subs;
+      _category = name;
+      _subCtrl.text = '';
+    });
+  }
+
+  Future<void> _addSubCategory() async {
+    if (_category.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('先选一个分类')),
+      );
+      return;
+    }
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('为「$_category」新增子分类'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '子分类名称',
+            hintText: '例如 电费 / 咖啡',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('添加')),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+    await CatalogStore.addSubCategory(_category, name);
+    final subs = await CatalogStore.getSubCategories();
+    if (!mounted) return;
+    setState(() {
+      _subMap = subs;
+      _subCtrl.text = name;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = _tokens;
-    final subs = widget.subMap[_category] ?? const <String>[];
+    final subs = _subMap[_category] ?? const <String>[];
+    final shopPicked = _shopCtrl.text.trim();
+    final placePicked = _addrCtrl.text.trim();
     return Padding(
       padding: EdgeInsets.only(
         left: 16,
@@ -1473,14 +1587,14 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
               children: [
                 FilterChip(
                   avatar: const Icon(Icons.storefront, size: 14, color: Colors.orange),
-                  label: Text(_mode == 0 ? '店名' : '店名「${_shopCtrl.text.trim()}」'),
+                  label: Text(shopPicked.isEmpty ? '店名' : '店名「$shopPicked」'),
                   selected: _mode == 0,
                   selectedColor: Colors.orange,
                   onSelected: (_) => setState(() => _mode = 0),
                 ),
                 FilterChip(
                   avatar: const Icon(Icons.place, size: 14, color: Colors.teal),
-                  label: Text(_mode == 1 ? '地点' : '地点「${_addrCtrl.text.trim()}」'),
+                  label: Text(placePicked.isEmpty ? '地点' : '地点「$placePicked」'),
                   selected: _mode == 1,
                   selectedColor: Colors.teal,
                   onSelected: (_) => setState(() => _mode = 1),
@@ -1521,9 +1635,21 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
                   style: TextStyle(fontSize: 11, color: Colors.grey)),
             ],
             const SizedBox(height: 12),
-            TextField(
-              controller: _shopCtrl,
-              decoration: const InputDecoration(labelText: '店名', border: OutlineInputBorder()),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _shopCtrl,
+                    decoration: const InputDecoration(labelText: '店名', border: OutlineInputBorder()),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  onPressed: _openPlacePicker,
+                  icon: const Icon(Icons.search),
+                  tooltip: '搜索并校正店名 / 地点',
+                ),
+              ],
             ),
             const SizedBox(height: 10),
             TextField(
@@ -1532,14 +1658,22 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
-              initialValue: widget.cats.contains(_category) ? _category : null,
-              decoration: const InputDecoration(labelText: '分类', border: OutlineInputBorder()),
-              items: widget.cats
+              initialValue: _cats.contains(_category) ? _category : null,
+              decoration: InputDecoration(
+                labelText: '分类',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: '新增分类',
+                  onPressed: _addCategory,
+                ),
+              ),
+              items: _cats
                   .map((c) => DropdownMenuItem(value: c, child: Text(c)))
                   .toList(),
               onChanged: (v) => setState(() {
                 _category = v ?? '';
-                final next = widget.subMap[_category] ?? const <String>[];
+                final next = _subMap[_category] ?? const <String>[];
                 if (!next.contains(_subCtrl.text.trim())) _subCtrl.text = '';
               }),
             ),
@@ -1548,20 +1682,23 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
               controller: _subCtrl,
               decoration: const InputDecoration(labelText: '子分类（可选）', border: OutlineInputBorder()),
             ),
-            if (subs.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                children: [
-                  for (final s in subs)
-                    ChoiceChip(
-                      label: Text(s, style: const TextStyle(fontSize: 11)),
-                      selected: _subCtrl.text.trim() == s,
-                      onSelected: (_) => setState(() => _subCtrl.text = s),
-                    ),
-                ],
-              ),
-            ],
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final s in subs)
+                  ChoiceChip(
+                    label: Text(s, style: const TextStyle(fontSize: 11)),
+                    selected: _subCtrl.text.trim() == s,
+                    onSelected: (_) => setState(() => _subCtrl.text = s),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label: const Text('新增子分类', style: TextStyle(fontSize: 12)),
+                  onPressed: _addSubCategory,
+                ),
+              ],
+            ),
             const SizedBox(height: 16),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -1578,8 +1715,8 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
                       address: _addrCtrl.text,
                       category: _category,
                       subCategory: _subCtrl.text,
-                      lat: widget.lat,
-                      lng: widget.lng,
+                      lat: _lat,
+                      lng: _lng,
                     ),
                   ),
                   child: const Text('保存'),
