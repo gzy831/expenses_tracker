@@ -425,45 +425,30 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       _toast('先填写店名再存进清单');
       return;
     }
-    final shopCtrl = TextEditingController(text: rawShop);
-    final addrCtrl = TextEditingController(text: _locationCtrl.text.trim());
-    final catCtrl = TextEditingController(text: _category);
-    final subCtrl = TextEditingController(text: _subCtrl.text.trim());
-    final ok = await showDialog<bool>(
+    final result = await showModalBottomSheet<_ShopListSaveResult>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('存进店名清单'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: shopCtrl, decoration: const InputDecoration(labelText: '店名')),
-            const SizedBox(height: 8),
-            TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: '地点 / 地址')),
-            const SizedBox(height: 8),
-            TextField(controller: catCtrl, decoration: const InputDecoration(labelText: '分类')),
-            const SizedBox(height: 8),
-            TextField(controller: subCtrl, decoration: const InputDecoration(labelText: '子分类')),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存')),
-        ],
+      isScrollControlled: true,
+      builder: (ctx) => _ShopListSaveSheet(
+        initialShop: rawShop,
+        initialAddress: _locationCtrl.text.trim(),
+        initialCategory: _category,
+        initialSub: _subCtrl.text.trim(),
+        rawText: (widget.expense?.rawText ?? '').trim(),
+        lat: _locationLat,
+        lng: _locationLng,
+        cats: _cats,
+        subMap: _subMap,
       ),
     );
-    if (ok != true) return;
-    final newShop = shopCtrl.text.trim();
+    if (result == null) return;
+    final newShop = result.shop.trim();
     if (newShop.isEmpty) {
       _toast('店名不能为空');
       return;
     }
-    final newAddr = addrCtrl.text.trim();
-    final newCat = catCtrl.text.trim();
-    final newSub = subCtrl.text.trim();
+    final newAddr = result.address.trim();
+    final newCat = result.category.trim();
+    final newSub = result.subCategory.trim();
     final pkg = (widget.expense?.sourcePkg ?? '').trim();
     final entry = ShopEntry(
       match: newShop,
@@ -471,16 +456,16 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       address: newAddr,
       category: newCat,
       subCategory: newSub,
-      lat: _locationLat,
-      lng: _locationLng,
+      lat: result.lat ?? _locationLat,
+      lng: result.lng ?? _locationLng,
     );
     final inTpl = await ParseTemplateStore.upsertShopEntry(pkg, entry);
     await PlaceStore.upsert(SavedPlace(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       shop: newShop,
       address: newAddr,
-      lat: _locationLat,
-      lng: _locationLng,
+      lat: entry.lat,
+      lng: entry.lng,
     ));
     if (!mounted) return;
     setState(() {
@@ -1341,6 +1326,279 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 }
 
 /// Bottom sheet: saved places + online search near the current position.
+/// Result of the "save to shop list" sheet: the four fields the user picked
+/// or typed, ready to be written into the recording template's shop entry.
+class _ShopListSaveResult {
+  final String shop;
+  final String address;
+  final String category;
+  final String subCategory;
+  final double? lat;
+  final double? lng;
+
+  const _ShopListSaveResult({
+    required this.shop,
+    this.address = '',
+    this.category = '',
+    this.subCategory = '',
+    this.lat,
+    this.lng,
+  });
+}
+
+/// Sheet that mirrors the template editor: the raw notification is shown as
+/// tappable words, so the shop and place can be picked straight off the
+/// message; category / sub-category are chosen from the local catalog.
+class _ShopListSaveSheet extends StatefulWidget {
+  final String initialShop;
+  final String initialAddress;
+  final String initialCategory;
+  final String initialSub;
+  final String rawText;
+  final double? lat;
+  final double? lng;
+  final List<String> cats;
+  final Map<String, List<String>> subMap;
+
+  const _ShopListSaveSheet({
+    required this.initialShop,
+    required this.initialAddress,
+    required this.initialCategory,
+    required this.initialSub,
+    required this.rawText,
+    required this.cats,
+    required this.subMap,
+    this.lat,
+    this.lng,
+  });
+
+  @override
+  State<_ShopListSaveSheet> createState() => _ShopListSaveSheetState();
+}
+
+class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
+  late final TextEditingController _shopCtrl;
+  late final TextEditingController _addrCtrl;
+  late final TextEditingController _subCtrl;
+  late String _category;
+
+  /// 0 = shop, 1 = place — which field the next tap annotates.
+  int _mode = 0;
+  final Map<int, TextSpanRange> _spans = {};
+
+  List<TemplateToken> get _tokens => ParseTemplateStore.tokenize(widget.rawText);
+
+  List<TemplateToken> _tokensIn(int mode) {
+    final span = _spans[mode];
+    if (span == null) return const [];
+    return _tokens.where(span.containsToken).toList();
+  }
+
+  String _spanText(int mode) {
+    final span = _spans[mode];
+    if (span == null) return '';
+    var raw = span.slice(widget.rawText).trim();
+    raw = raw.replaceAll(RegExp(r'\s*[-–—@]\s*'), ' ');
+    return raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _shopCtrl = TextEditingController(text: widget.initialShop);
+    _addrCtrl = TextEditingController(text: widget.initialAddress);
+    _subCtrl = TextEditingController(text: widget.initialSub);
+    _category = widget.initialCategory;
+  }
+
+  @override
+  void dispose() {
+    _shopCtrl.dispose();
+    _addrCtrl.dispose();
+    _subCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncFromSpan() {
+    final shop = _spanText(0);
+    if (shop.isNotEmpty) _shopCtrl.text = shop;
+    final place = _spanText(1);
+    if (place.isNotEmpty) _addrCtrl.text = place;
+  }
+
+  void _onTapToken(TemplateToken t) {
+    final cur = _spans[_mode];
+    setState(() {
+      if (cur == null) {
+        _spans[_mode] = TextSpanRange(t.start, t.end);
+      } else if (cur.containsToken(t)) {
+        final rest = _tokensIn(_mode)
+            .where((x) => !(x.start == t.start && x.end == t.end))
+            .toList();
+        if (rest.isEmpty) {
+          _spans.remove(_mode);
+        } else {
+          _spans[_mode] = TextSpanRange(rest.first.start, rest.last.end);
+        }
+      } else {
+        final start = cur.start < t.start ? cur.start : t.start;
+        final end = cur.end > t.end ? cur.end : t.end;
+        _spans[_mode] = TextSpanRange(start, end);
+      }
+    });
+    _syncFromSpan();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = _tokens;
+    final subs = widget.subMap[_category] ?? const <String>[];
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('存进店名清单',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              children: [
+                FilterChip(
+                  avatar: const Icon(Icons.storefront, size: 14, color: Colors.orange),
+                  label: Text(_mode == 0 ? '店名' : '店名「${_shopCtrl.text.trim()}」'),
+                  selected: _mode == 0,
+                  selectedColor: Colors.orange,
+                  onSelected: (_) => setState(() => _mode = 0),
+                ),
+                FilterChip(
+                  avatar: const Icon(Icons.place, size: 14, color: Colors.teal),
+                  label: Text(_mode == 1 ? '地点' : '地点「${_addrCtrl.text.trim()}」'),
+                  selected: _mode == 1,
+                  selectedColor: Colors.teal,
+                  onSelected: (_) => setState(() => _mode = 1),
+                ),
+              ],
+            ),
+            if (widget.rawText.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade100,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    for (final t in tokens)
+                      InkWell(
+                        onTap: () => _onTapToken(t),
+                        borderRadius: BorderRadius.circular(4),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: _tokenColor(t).withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(t.text, style: const TextStyle(fontSize: 13)),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text('先选上面的字段（店名 / 地点），再点原文里的词；再点一次可取消。',
+                  style: TextStyle(fontSize: 11, color: Colors.grey)),
+            ],
+            const SizedBox(height: 12),
+            TextField(
+              controller: _shopCtrl,
+              decoration: const InputDecoration(labelText: '店名', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _addrCtrl,
+              decoration: const InputDecoration(labelText: '地点 / 地址', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: widget.cats.contains(_category) ? _category : null,
+              decoration: const InputDecoration(labelText: '分类', border: OutlineInputBorder()),
+              items: widget.cats
+                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                  .toList(),
+              onChanged: (v) => setState(() {
+                _category = v ?? '';
+                final next = widget.subMap[_category] ?? const <String>[];
+                if (!next.contains(_subCtrl.text.trim())) _subCtrl.text = '';
+              }),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _subCtrl,
+              decoration: const InputDecoration(labelText: '子分类（可选）', border: OutlineInputBorder()),
+            ),
+            if (subs.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final s in subs)
+                    ChoiceChip(
+                      label: Text(s, style: const TextStyle(fontSize: 11)),
+                      selected: _subCtrl.text.trim() == s,
+                      onSelected: (_) => setState(() => _subCtrl.text = s),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('取消')),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    _ShopListSaveResult(
+                      shop: _shopCtrl.text,
+                      address: _addrCtrl.text,
+                      category: _category,
+                      subCategory: _subCtrl.text,
+                      lat: widget.lat,
+                      lng: widget.lng,
+                    ),
+                  ),
+                  child: const Text('保存'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color _tokenColor(TemplateToken t) {
+    if (_spans[0]?.containsToken(t) ?? false) return Colors.orange;
+    if (_spans[1]?.containsToken(t) ?? false) return Colors.teal;
+    return Colors.grey;
+  }
+}
+
 class _PlacePickerSheet extends StatefulWidget {
   final String initialQuery;
   final double? lat;
