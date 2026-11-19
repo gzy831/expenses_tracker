@@ -429,11 +429,11 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       context: context,
       isScrollControlled: true,
       builder: (ctx) => _ShopListSaveSheet(
-        initialShop: rawShop,
+        initialMatch: rawShop,
+        initialName: rawShop,
         initialAddress: _locationCtrl.text.trim(),
         initialCategory: _category,
         initialSub: _subCtrl.text.trim(),
-        rawText: (widget.expense?.rawText ?? '').trim(),
         lat: _locationLat,
         lng: _locationLng,
         cats: _cats,
@@ -441,7 +441,8 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       ),
     );
     if (result == null) return;
-    final newShop = result.shop.trim();
+    final newShop =
+        result.name.trim().isNotEmpty ? result.name.trim() : result.match.trim();
     if (newShop.isEmpty) {
       _toast('店名不能为空');
       return;
@@ -451,7 +452,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final newSub = result.subCategory.trim();
     final pkg = (widget.expense?.sourcePkg ?? '').trim();
     final entry = ShopEntry(
-      match: newShop,
+      match: result.match.trim(),
       name: newShop,
       address: newAddr,
       category: newCat,
@@ -1326,10 +1327,12 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
 }
 
 /// Bottom sheet: saved places + online search near the current position.
-/// Result of the "save to shop list" sheet: the four fields the user picked
-/// or typed, ready to be written into the recording template's shop entry.
+/// Result of the "save to shop list" sheet, mirroring the template editor's
+/// shop entry: the match word from the notification, the real name it resolves
+/// to, address, category / sub-category and coordinates.
 class _ShopListSaveResult {
-  final String shop;
+  final String match;
+  final String name;
   final String address;
   final String category;
   final String subCategory;
@@ -1337,7 +1340,8 @@ class _ShopListSaveResult {
   final double? lng;
 
   const _ShopListSaveResult({
-    required this.shop,
+    required this.match,
+    this.name = '',
     this.address = '',
     this.category = '',
     this.subCategory = '',
@@ -1346,28 +1350,27 @@ class _ShopListSaveResult {
   });
 }
 
-/// Sheet that mirrors the template editor: the raw notification is shown as
-/// tappable words, so the shop and place can be picked straight off the
-/// message; category / sub-category are chosen from the local catalog. A
-/// search button opens the same place picker used on the record screen, so a
-/// remote hit can correct the shop name and address too.
+/// Shop-list entry editor, identical to the template editor's "加入店名清单"
+/// dialog: match word, place search, real name, address, category / sub-
+/// category. The only difference from the template flow is that saving here
+/// also applies the entry straight to the record being edited.
 class _ShopListSaveSheet extends StatefulWidget {
-  final String initialShop;
+  final String initialMatch;
+  final String initialName;
   final String initialAddress;
   final String initialCategory;
   final String initialSub;
-  final String rawText;
   final double? lat;
   final double? lng;
   final List<String> cats;
   final Map<String, List<String>> subMap;
 
   const _ShopListSaveSheet({
-    required this.initialShop,
+    required this.initialMatch,
+    required this.initialName,
     required this.initialAddress,
     required this.initialCategory,
     required this.initialSub,
-    required this.rawText,
     required this.cats,
     required this.subMap,
     this.lat,
@@ -1379,194 +1382,154 @@ class _ShopListSaveSheet extends StatefulWidget {
 }
 
 class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
-  late final TextEditingController _shopCtrl;
-  late final TextEditingController _addrCtrl;
-  late final TextEditingController _subCtrl;
-  late String _category;
+  static const _kNewCategory = '__new_category__';
+
+  late final TextEditingController _match;
+  late final TextEditingController _name;
+  late final TextEditingController _address;
+  late final TextEditingController _sub;
+  late final TextEditingController _search;
+
   late List<String> _cats;
   late Map<String, List<String>> _subMap;
+  late String _cat;
+
+  List<PlaceCandidate> _found = [];
+  String _stats = '';
+  bool _busy = false;
+  bool _searched = false;
   double? _lat;
   double? _lng;
-
-  /// 0 = shop, 1 = place — which field the next tap annotates.
-  int _mode = 0;
-  final Map<int, TextSpanRange> _spans = {};
-
-  List<TemplateToken> get _tokens => ParseTemplateStore.tokenize(widget.rawText);
-
-  List<TemplateToken> _tokensIn(int mode) {
-    final span = _spans[mode];
-    if (span == null) return const [];
-    return _tokens.where(span.containsToken).toList();
-  }
-
-  String _spanText(int mode) {
-    final span = _spans[mode];
-    if (span == null) return '';
-    var raw = span.slice(widget.rawText).trim();
-    raw = raw.replaceAll(RegExp(r'\s*[-–—@]\s*'), ' ');
-    return raw.replaceAll(RegExp(r'\s+'), ' ').trim();
-  }
+  int? _pickedIndex;
 
   @override
   void initState() {
     super.initState();
-    _shopCtrl = TextEditingController(text: widget.initialShop);
-    _addrCtrl = TextEditingController(text: widget.initialAddress);
-    _subCtrl = TextEditingController(text: widget.initialSub);
-    _category = widget.initialCategory;
+    _match = TextEditingController(text: widget.initialMatch);
+    _name = TextEditingController(text: widget.initialName);
+    _address = TextEditingController(text: widget.initialAddress);
+    _sub = TextEditingController(text: widget.initialSub);
+    _search = TextEditingController(
+        text: [widget.initialMatch, widget.initialAddress]
+            .where((e) => e.trim().isNotEmpty)
+            .join(' ')
+            .trim());
     _cats = List.of(widget.cats);
     _subMap = Map.of(widget.subMap);
+    _cat = widget.initialCategory;
     _lat = widget.lat;
     _lng = widget.lng;
+    if (_search.text.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _runSearch());
+    }
   }
 
   @override
   void dispose() {
-    _shopCtrl.dispose();
-    _addrCtrl.dispose();
-    _subCtrl.dispose();
+    _match.dispose();
+    _name.dispose();
+    _address.dispose();
+    _sub.dispose();
+    _search.dispose();
     super.dispose();
   }
 
-  void _syncFromSpan() {
-    final shop = _spanText(0);
-    if (shop.isNotEmpty) _shopCtrl.text = shop;
-    final place = _spanText(1);
-    if (place.isNotEmpty) _addrCtrl.text = place;
-  }
-
-  void _onTapToken(TemplateToken t) {
-    final cur = _spans[_mode];
-    setState(() {
-      if (cur == null) {
-        _spans[_mode] = TextSpanRange(t.start, t.end);
-      } else if (cur.containsToken(t)) {
-        final rest = _tokensIn(_mode)
-            .where((x) => !(x.start == t.start && x.end == t.end))
-            .toList();
-        if (rest.isEmpty) {
-          _spans.remove(_mode);
-        } else {
-          _spans[_mode] = TextSpanRange(rest.first.start, rest.last.end);
-        }
-      } else {
-        final start = cur.start < t.start ? cur.start : t.start;
-        final end = cur.end > t.end ? cur.end : t.end;
-        _spans[_mode] = TextSpanRange(start, end);
-      }
-    });
-    _syncFromSpan();
-  }
-
-  /// Search saved places and nearby web candidates; the chosen one corrects
-  /// both the shop name and the address, and carries its coordinates.
-  Future<void> _openPlacePicker() async {
-    final chosen = await showModalBottomSheet<PlaceCandidate>(
+  Future<String?> _promptText(String title) async {
+    final ctrl = TextEditingController();
+    final r = await showDialog<String>(
       context: context,
-      isScrollControlled: true,
-      builder: (ctx) => _PlacePickerSheet(
-        initialQuery: _shopCtrl.text.trim(),
-        lat: _lat,
-        lng: _lng,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '输入名称'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('确定')),
+        ],
       ),
     );
-    if (chosen == null) return;
-    var address = chosen.address.trim();
-    if (address.isEmpty && chosen.lat != null && chosen.lng != null) {
-      address = await LocationService.reverseGeocode(chosen.lat!, chosen.lng!);
+    ctrl.dispose();
+    return r;
+  }
+
+  Future<void> _runSearch() async {
+    final q = _search.text.trim();
+    if (q.isEmpty) {
+      setState(() => _stats = '先填店名或地点再搜');
+      return;
     }
-    if (address.isEmpty) address = chosen.name;
+    setState(() {
+      _busy = true;
+      _found = [];
+      _pickedIndex = null;
+      _stats = '搜索中…';
+    });
+    final res = await LocationService.searchPlaces(
+      q,
+      lat: _lat,
+      lng: _lng,
+      onPartial: (p) {
+        if (!mounted) return;
+        setState(() {
+          _found = p.places;
+          _stats = p.stats.isNotEmpty ? p.stats : p.error;
+        });
+      },
+    );
     if (!mounted) return;
     setState(() {
-      _shopCtrl.text = chosen.name;
-      _addrCtrl.text = address;
-      _lat = chosen.lat;
-      _lng = chosen.lng;
+      _busy = false;
+      _searched = true;
+      _found = res.places;
+      _stats = res.stats.isNotEmpty ? res.stats : res.error;
     });
   }
 
   Future<void> _addCategory() async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('新增分类'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '分类名称',
-            hintText: '例如 宠物 / 礼物',
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('添加')),
-        ],
-      ),
-    );
+    final name = await _promptText('新增分类');
     if (name == null || name.isEmpty) return;
     await CatalogStore.addCategory(name);
-    final cats = await CatalogStore.getCategories();
-    final subs = await CatalogStore.getSubCategories();
+    final list = await CatalogStore.getCategories();
+    final subsOf = await CatalogStore.subsFor(name);
     if (!mounted) return;
     setState(() {
-      _cats = cats;
-      _subMap = subs;
-      _category = name;
-      _subCtrl.text = '';
+      _cats = list;
+      _subMap[name] = subsOf;
+      _cat = name;
+      _sub.text = '';
     });
   }
 
   Future<void> _addSubCategory() async {
-    if (_category.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('先选一个分类')),
-      );
-      return;
-    }
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('为「$_category」新增子分类'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '子分类名称',
-            hintText: '例如 电费 / 咖啡',
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('添加')),
-        ],
-      ),
-    );
+    final name = await _promptText('新增子分类');
     if (name == null || name.isEmpty) return;
-    await CatalogStore.addSubCategory(_category, name);
-    final subs = await CatalogStore.getSubCategories();
+    if (_cat.isEmpty) {
+      await CatalogStore.addCategory('其他');
+      final list = await CatalogStore.getCategories();
+      if (!mounted) return;
+      setState(() {
+        _cats = list;
+        _cat = '其他';
+      });
+    }
+    await CatalogStore.addSubCategory(_cat, name);
+    final subsOf = await CatalogStore.subsFor(_cat);
     if (!mounted) return;
     setState(() {
-      _subMap = subs;
-      _subCtrl.text = name;
+      _subMap[_cat] = subsOf;
+      _sub.text = name;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final tokens = _tokens;
-    final subs = _subMap[_category] ?? const <String>[];
-    final shopPicked = _shopCtrl.text.trim();
-    final placePicked = _addrCtrl.text.trim();
+    final subs = _subMap[_cat] ?? const <String>[];
     return Padding(
       padding: EdgeInsets.only(
         left: 16,
@@ -1579,122 +1542,182 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('存进店名清单',
+            const Text('加入店名清单',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              children: [
-                FilterChip(
-                  avatar: const Icon(Icons.storefront, size: 14, color: Colors.orange),
-                  label: Text(shopPicked.isEmpty ? '店名' : '店名「$shopPicked」'),
-                  selected: _mode == 0,
-                  selectedColor: Colors.orange,
-                  onSelected: (_) => setState(() => _mode = 0),
-                ),
-                FilterChip(
-                  avatar: const Icon(Icons.place, size: 14, color: Colors.teal),
-                  label: Text(placePicked.isEmpty ? '地点' : '地点「$placePicked」'),
-                  selected: _mode == 1,
-                  selectedColor: Colors.teal,
-                  onSelected: (_) => setState(() => _mode = 1),
-                ),
-              ],
-            ),
-            if (widget.rawText.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade100,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: [
-                    for (final t in tokens)
-                      InkWell(
-                        onTap: () => _onTapToken(t),
-                        borderRadius: BorderRadius.circular(4),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: _tokenColor(t).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(t.text, style: const TextStyle(fontSize: 13)),
-                        ),
-                      ),
-                  ],
-                ),
+            TextField(
+              controller: _match,
+              decoration: const InputDecoration(
+                labelText: '通知里的写法（用来匹配）',
+                hintText: 'SUSHIRO 1U',
+                helperText: '大小写、空格和「-」不影响匹配',
+                border: OutlineInputBorder(),
+                isDense: true,
               ),
-              const SizedBox(height: 6),
-              const Text('先选上面的字段（店名 / 地点），再点原文里的词；再点一次可取消。',
-                  style: TextStyle(fontSize: 11, color: Colors.grey)),
-            ],
+            ),
             const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
                   child: TextField(
-                    controller: _shopCtrl,
-                    decoration: const InputDecoration(labelText: '店名', border: OutlineInputBorder()),
+                    controller: _search,
+                    decoration: const InputDecoration(
+                      labelText: '搜索（店名 + 地点）',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (_) => _runSearch(),
                   ),
                 ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  onPressed: _openPlacePicker,
-                  icon: const Icon(Icons.search),
-                  tooltip: '搜索并校正店名 / 地点',
+                IconButton(
+                  tooltip: '搜索',
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.search),
+                  onPressed: _busy ? null : _runSearch,
                 ),
               ],
             ),
+            if (_stats.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(_stats,
+                    style: const TextStyle(fontSize: 10, color: Colors.grey)),
+              ),
+            if (_found.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < _found.length; i++)
+                        ListTile(
+                          dense: true,
+                          selected: _pickedIndex == i,
+                          leading: Icon(
+                            _pickedIndex == i
+                                ? Icons.check_circle
+                                : Icons.place,
+                            size: 18,
+                            color: Colors.teal,
+                          ),
+                          title: Text(_found[i].name,
+                              style: const TextStyle(fontSize: 13)),
+                          subtitle: Text(
+                            [
+                              if (_found[i].address.isNotEmpty) _found[i].address,
+                              if (_found[i].distanceKm != null)
+                                '${_found[i].distanceKm!.toStringAsFixed(1)} km',
+                            ].join(' · '),
+                            style: const TextStyle(fontSize: 10),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => setState(() {
+                            _pickedIndex = i;
+                            _name.text = _found[i].name;
+                            _address.text = _found[i].address.isNotEmpty
+                                ? _found[i].address
+                                : _found[i].name;
+                            _lat = _found[i].lat;
+                            _lng = _found[i].lng;
+                          }),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            if (_searched && _found.isEmpty && !_busy)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text('没有搜到，可以直接手填店名和地址。',
+                    style: TextStyle(fontSize: 10, color: Colors.grey)),
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _name,
+              decoration: const InputDecoration(
+                labelText: '清单里的店名（真实店名）',
+                hintText: 'Sushiro 1 Utama',
+                helperText: '选上面的结果会自动填；留空就用左侧写法',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
             const SizedBox(height: 10),
             TextField(
-              controller: _addrCtrl,
-              decoration: const InputDecoration(labelText: '地点 / 地址', border: OutlineInputBorder()),
+              controller: _address,
+              decoration: const InputDecoration(
+                labelText: '地址（选结果自动填，可手改）',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
-              initialValue: _cats.contains(_category) ? _category : null,
-              decoration: InputDecoration(
-                labelText: '分类',
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.add_circle_outline),
-                  tooltip: '新增分类',
-                  onPressed: _addCategory,
-                ),
+              initialValue: _cats.contains(_cat) ? _cat : null,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: '分类（可选，可新增）',
+                border: OutlineInputBorder(),
+                isDense: true,
               ),
-              items: _cats
-                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                  .toList(),
-              onChanged: (v) => setState(() {
-                _category = v ?? '';
-                final next = _subMap[_category] ?? const <String>[];
-                if (!next.contains(_subCtrl.text.trim())) _subCtrl.text = '';
-              }),
+              items: [
+                for (final c in _cats)
+                  DropdownMenuItem(value: c, child: Text(c)),
+                const DropdownMenuItem(
+                  value: _kNewCategory,
+                  child: Text('＋ 新增分类'),
+                ),
+              ],
+              onChanged: (v) async {
+                if (v == _kNewCategory) {
+                  await _addCategory();
+                  return;
+                }
+                final subsOf = v == null
+                    ? <String>[]
+                    : await CatalogStore.subsFor(v);
+                if (!mounted) return;
+                setState(() {
+                  _cat = v ?? '';
+                  _subMap[_cat] = subsOf;
+                });
+              },
             ),
+            if (subs.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final x in subs)
+                    ChoiceChip(
+                      label: Text(x, style: const TextStyle(fontSize: 11)),
+                      selected: _sub.text == x,
+                      onSelected: (_) => setState(() => _sub.text = x),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
-            TextField(
-              controller: _subCtrl,
-              decoration: const InputDecoration(labelText: '子分类（可选）', border: OutlineInputBorder()),
-            ),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
+            Row(
               children: [
-                for (final s in subs)
-                  ChoiceChip(
-                    label: Text(s, style: const TextStyle(fontSize: 11)),
-                    selected: _subCtrl.text.trim() == s,
-                    onSelected: (_) => setState(() => _subCtrl.text = s),
+                Expanded(
+                  child: TextField(
+                    controller: _sub,
+                    decoration: const InputDecoration(
+                      labelText: '子分类（可选，如 午餐 / 咖啡）',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
-                ActionChip(
-                  avatar: const Icon(Icons.add, size: 14),
-                  label: const Text('新增子分类', style: TextStyle(fontSize: 12)),
+                ),
+                IconButton(
+                  tooltip: '新增子分类',
+                  icon: const Icon(Icons.add_circle_outline, size: 20),
                   onPressed: _addSubCategory,
                 ),
               ],
@@ -1708,18 +1731,23 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
                     child: const Text('取消')),
                 const SizedBox(width: 8),
                 FilledButton(
-                  onPressed: () => Navigator.pop(
-                    context,
-                    _ShopListSaveResult(
-                      shop: _shopCtrl.text,
-                      address: _addrCtrl.text,
-                      category: _category,
-                      subCategory: _subCtrl.text,
-                      lat: _lat,
-                      lng: _lng,
-                    ),
-                  ),
-                  child: const Text('保存'),
+                  onPressed: () {
+                    final m = _match.text.trim();
+                    if (m.isEmpty) return;
+                    Navigator.pop(
+                      context,
+                      _ShopListSaveResult(
+                        match: m,
+                        name: _name.text.trim(),
+                        address: _address.text.trim(),
+                        category: _cat,
+                        subCategory: _sub.text.trim(),
+                        lat: _lat,
+                        lng: _lng,
+                      ),
+                    );
+                  },
+                  child: const Text('加入清单'),
                 ),
               ],
             ),
@@ -1727,12 +1755,6 @@ class _ShopListSaveSheetState extends State<_ShopListSaveSheet> {
         ),
       ),
     );
-  }
-
-  Color _tokenColor(TemplateToken t) {
-    if (_spans[0]?.containsToken(t) ?? false) return Colors.orange;
-    if (_spans[1]?.containsToken(t) ?? false) return Colors.teal;
-    return Colors.grey;
   }
 }
 
