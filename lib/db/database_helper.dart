@@ -129,4 +129,18 @@ class DatabaseHelper {
     final db = await database;
     return db.delete('expenses', where: 'id = ?', whereArgs: [id]);
   }
+
+  /// Replaces every row of [table] with [rows] in one transaction. Used by the
+  /// cloud restore: the snapshot carries whole ids, so a clean replace keeps
+  /// the restored data identical to what was backed up.
+  Future<void> replaceAll(
+      String table, List<Map<String, Object?>> rows) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(table);
+      for (final r in rows) {
+        await txn.insert(table, r);
+      }
+    });
+  }
 }

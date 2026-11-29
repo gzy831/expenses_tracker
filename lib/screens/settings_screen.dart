@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
 import '../services/export_service.dart';
+import '../services/cloud_backup_service.dart';
 import '../services/currency_rates.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
@@ -38,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Map<String, String> _userMappings = {};
   bool _askBeforeAdd = true;
   int _pendingCount = 0;
+  String _cloudAccount = '';
 
   @override
   void initState() {
@@ -59,8 +61,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final placesKey = await SettingsStore.getPlacesKey();
     final ask = await SettingsStore.isAskBeforeAdd();
     final pending = await PendingStore.count();
+    final account = await CloudBackupService.currentAccount();
     if (!mounted) return;
     setState(() {
+      _cloudAccount = account?.email ?? '';
       _listenerEnabled = enabled;
       _listenerConnected = connected;
       _autoCapture = auto;
@@ -127,6 +131,125 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return;
     }
     await ExportService.exportCsv(expenses);
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  /// Runs [action] behind a blocking spinner so a slow Drive call never looks
+  /// like a dead button.
+  Future<T?> _withLoading<T>(String label, Future<T> Function() action) async {
+    if (!mounted) return null;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const SizedBox(
+                width: 20, height: 20, child: CircularProgressIndicator()),
+            const SizedBox(width: 14),
+            Expanded(child: Text(label)),
+          ],
+        ),
+      ),
+    );
+    T? result;
+    Object? error;
+    try {
+      result = await action();
+    } catch (e) {
+      // Catch Object, not Exception: the Drive layer throws StateError, which
+      // is an Error and would otherwise escape as an unhandled crash.
+      error = e;
+    }
+    if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    if (error != null) {
+      _toast('操作失败：${_shortError(error)}');
+      return null;
+    }
+    return result;
+  }
+
+  String _shortError(Object err) {
+    final s = err.toString();
+    return s.length > 160 ? '${s.substring(0, 160)}…' : s;
+  }
+
+  Future<void> _googleSignIn() async {
+    final account = await _withLoading(
+        '正在登录 Google…', () => CloudBackupService.signIn());
+    if (account == null) return;
+    setState(() => _cloudAccount = account.email);
+    _toast('已登录 ${account.email}');
+  }
+
+  Future<void> _cloudBackupNow() async {
+    final done = await _withLoading(
+        '正在备份到 Google Drive…', () => CloudBackupService.upload());
+    if (done == null) return;
+    _toast('已备份到云端：${done.name}');
+  }
+
+  Future<void> _cloudRestore() async {
+    final backups = await _withLoading(
+        '正在读取云端备份…', () => CloudBackupService.list());
+    if (backups == null) return;
+    if (backups.isEmpty) {
+      _toast('云端还没有备份');
+      return;
+    }
+    if (!mounted) return;
+    final picked = await showDialog<CloudBackup>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('选择要恢复的备份'),
+        children: [
+          for (final b in backups)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, b),
+              child: ListTile(
+                leading: const Icon(Icons.restore),
+                title: Text(b.name),
+                subtitle: Text(
+                  '${b.created.toLocal().toString().split('.').first}'
+                  '${b.size == null ? '' : ' · ${(b.size! / 1024).toStringAsFixed(0)} KB'}',
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('覆盖本机数据？'),
+        content: Text('将从云端下载「${picked.name}」并覆盖当前全部记录与设置。\n'
+            '建议先点一次「立即备份」保留当前状态。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('覆盖恢复')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    final count = await _withLoading('正在恢复数据…', () async {
+      final payload = await CloudBackupService.download(picked.id);
+      return CloudBackupService.restore(payload);
+    });
+    if (count == null) return;
+    ExpenseRepository.instance.refreshAfterRestore();
+    await _load();
+    _toast('已恢复 $count 条记录');
   }
 
   Future<void> _editRates() async {
@@ -493,6 +616,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
               trailing: const Icon(Icons.chevron_right),
               onTap: _export,
             ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.cloud_upload),
+              title: const Text('云端备份（Google Drive）'),
+              subtitle: Text(_cloudAccount.isEmpty
+                  ? '未登录：登录后可一键备份 / 从云端恢复'
+                  : '已登录 $_cloudAccount'),
+              trailing: _cloudAccount.isEmpty
+                  ? const Icon(Icons.chevron_right)
+                  : IconButton(
+                      tooltip: '退出登录',
+                      icon: const Icon(Icons.logout),
+                      onPressed: () async {
+                        await CloudBackupService.signOut();
+                        setState(() => _cloudAccount = '');
+                      },
+                    ),
+              onTap: _cloudAccount.isEmpty ? _googleSignIn : null,
+            ),
+            if (_cloudAccount.isNotEmpty) ...[
+              ListTile(
+                leading: const Icon(Icons.backup),
+                title: const Text('立即备份到云端'),
+                subtitle: const Text('把全部记录与设置打包上传，云端最多保留 5 份'),
+                onTap: _cloudBackupNow,
+              ),
+              ListTile(
+                leading: const Icon(Icons.restore),
+                title: const Text('从云端恢复'),
+                subtitle: const Text('选择一份备份，覆盖本机记录'),
+                onTap: _cloudRestore,
+              ),
+            ],
             const Divider(),
             ListTile(
               leading: const Icon(Icons.currency_exchange),

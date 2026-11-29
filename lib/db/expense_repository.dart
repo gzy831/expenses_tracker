@@ -72,6 +72,10 @@ class ExpenseRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Re-broadcasts a change after the whole table was replaced outside this
+  /// repository (cloud restore), so every listening screen reloads.
+  void refreshAfterRestore() => notifyListeners();
+
   // ---- Stats -------------------------------------------------------------
 
   /// Total *spent* in the month containing [month]. Income and repayments are
