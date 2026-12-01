@@ -492,6 +492,7 @@ class ExpenseParser {
     String title,
     String text, {
     String pkg = '',
+    bool quick = false,
   }) async {
     ParsedExpense? base;
     final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
@@ -602,7 +603,8 @@ class ExpenseParser {
         final wantsPlace = tpl.placeRules.isNotEmpty ||
             tpl.placeQuery.trim().isNotEmpty ||
             tpl.generic;
-        if (!locallyMatched &&
+        if (!quick &&
+            !locallyMatched &&
             wantsPlace &&
             tpl.placeAddress.trim().isEmpty &&
             tpl.placeLat == null) {
@@ -694,7 +696,11 @@ class ExpenseParser {
     }
 
     final hint = '$title $text';
-    final mc = await MerchantClassifier.classifyFull(base.merchant, hint);
+    // `quick` skips auto-categorisation: 扫描当前通知 only needs to know whether
+    // an amount can be read, and the optional online lookup would stall it.
+    final mc = quick
+        ? MerchantCategory.empty
+        : await MerchantClassifier.classifyFull(base.merchant, hint);
     return ParsedExpense(
       amount: base.amount,
       merchant: base.merchant,

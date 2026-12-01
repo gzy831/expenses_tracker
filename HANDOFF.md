@@ -274,3 +274,17 @@ android/app/build.gradle.kts               # compileSdk=36
   端到端通知抓取验证必须在带 `NotificationListenerService` 授权的真机/模拟器上做。
 - 改动通知解析逻辑前先读 `PaymentListenerService.kt` 与 `notification_listener.dart` 两层过滤，
   只改 Dart 侧会导致通知在原生层就被丢掉。
+
+## 14. 按 App 过滤词 + 扫描当前通知先分类（v3.9ap / 79）
+
+- 「扫描当前通知」不再把通知栏里的东西一股脑列出来：每条先用
+  `NotificationTriage.inspect()` 走一遍和实时监听相同的判定（App 忽略规则/过滤词 →
+  通用过滤词 OTP·promo → 能否取到金额），再分成 **可补录 / 无法识别 / 已过滤** 三个页签。
+- 每个 App 的过滤词存在该 App 的 **ignore 模板**（`ignoreBodyKeywords`）里，
+  `AppFilterStore` 负责读写：`setKeywords` / `addWord` / `removeWord`（删空即删规则）。
+  因此从扫描页加的词，实时抓取、待确认通知也会立刻生效，只有一处数据源。
+- 新增页面 `lib/screens/app_filters_screen.dart`（设置 → 按 App 过滤词；扫描页右上角
+  `filter_alt` 图标也进入），按已勾选抓取的 App 逐个列出过滤词 chip，可增删。
+- `CaptureImporter.import(..., force: true)` 允许对「已过滤」的通知强行补录（原来会被静默挡回 null）。
+- 新测试 `test/notification_triage_test.dart` 9 条：可补录 / 无金额 / App 过滤词 / 通用过滤词 /
+  模板未命中 / 过滤词的存取与去重 / 删空删规则 / 按 App 隔离。

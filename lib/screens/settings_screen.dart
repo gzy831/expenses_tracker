@@ -15,6 +15,7 @@ import 'catalog_screen.dart';
 import 'parse_templates_screen.dart';
 import 'pending_screen.dart';
 import 'scan_notifications_screen.dart';
+import 'app_filters_screen.dart';
 import '../services/pending_store.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -594,6 +595,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () async {
                 await Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => const ScanNotificationsScreen()));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.filter_alt_outlined),
+              title: const Text('按 App 过滤词'),
+              subtitle: const Text('给每个 App 加自己的过滤词（promo、OTP…），命中的通知不记账'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const AppFiltersScreen()));
+                _load();
               },
             ),
             const Divider(),

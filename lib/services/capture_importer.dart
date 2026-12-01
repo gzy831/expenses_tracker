@@ -20,10 +20,13 @@ class CaptureImporter {
     required String text,
     int? time,
     bool openAsNew = false,
+    bool force = false,
   }) async {
-    // An ignore rule is a rule: 补录 / 扫描 must not slip past it either.
+    // An ignore rule is a rule: 补录 / 扫描 must not slip past it either —
+    // unless the user explicitly asks to record the notification anyway.
     final decision = await ParseTemplateStore.decide(pkg, title, text);
-    if (decision != null &&
+    if (!force &&
+        decision != null &&
         (decision.ignore || decision.hitsIgnoreKeyword(title, text))) {
       return null;
     }
