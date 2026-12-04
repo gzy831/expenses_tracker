@@ -7,6 +7,7 @@ import '../services/notification_listener.dart';
 import '../services/notification_triage.dart';
 import '../services/parse_template_store.dart';
 import '../services/settings_store.dart';
+import '../widgets/filter_word_picker.dart';
 import 'app_filters_screen.dart';
 import 'template_edit_screen.dart';
 
@@ -46,6 +47,9 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
   bool _loading = true;
   TriageKind _tab = TriageKind.recordable;
 
+  /// Empty = 全部 App. Otherwise only these packages are listed.
+  final Set<String> _selectedApps = {};
+
   @override
   void initState() {
     super.initState();
@@ -70,6 +74,7 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
       _items = staged;
       _apps = apps;
       _loading = false;
+      _selectedApps.removeWhere((p) => !_items.any((e) => e.pkg == p));
       // Land on a tab that actually has something in it.
       if (_items.isEmpty) return;
       if (!_items.any((e) => e.triage.kind == _tab)) {
@@ -85,11 +90,25 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
     });
   }
 
+  /// Notifications in the app selection (empty selection = every app).
+  List<_ScanItem> get _scoped => _selectedApps.isEmpty
+      ? _items
+      : _items.where((e) => _selectedApps.contains(e.pkg)).toList();
+
   int _countOf(TriageKind kind) =>
-      _items.where((e) => e.triage.kind == kind).length;
+      _scoped.where((e) => e.triage.kind == kind).length;
 
   List<_ScanItem> get _visible =>
-      _items.where((e) => e.triage.kind == _tab).toList();
+      _scoped.where((e) => e.triage.kind == _tab).toList();
+
+  /// Packages that currently have notifications, in the order they appeared.
+  List<String> get _appChoices {
+    final out = <String>[];
+    for (final e in _items) {
+      if (!out.contains(e.pkg)) out.add(e.pkg);
+    }
+    return out;
+  }
 
   String _label(String pkg) {
     for (final a in _apps) {
@@ -126,7 +145,11 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
           duration: const Duration(seconds: 4)));
       return;
     }
-    setState(() => _items.remove(item));
+    setState(() {
+      _items.remove(item);
+      // Do not leave a one-app selection pointing at nothing.
+      if (!_items.any((e) => e.pkg == item.pkg)) _selectedApps.remove(item.pkg);
+    });
 
     final suffix =
         item.triage.kind == TriageKind.ignored ? '（已忽略过滤规则强行补录）' : '';
@@ -167,44 +190,43 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
   }
 
   Future<void> _addFilterWord(_ScanItem item) async {
-    final controller = TextEditingController();
-    final word = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('给「${_label(item.pkg)}」加过滤词'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: controller,
-              autofocus: true,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                hintText: '例如 promo、OTP、cashback',
-                helperText: '标题或正文里出现这个词，这个 App 的通知就不再记账',
-                helperMaxLines: 3,
-              ),
-              onSubmitted: (v) => Navigator.of(ctx).pop(v),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(controller.text),
-              child: const Text('添加')),
-        ],
-      ),
+    final existing = await AppFilterStore.keywordsFor(item.pkg);
+    if (!mounted) return;
+    final words = await showFilterWordPicker(
+      context,
+      appLabel: _label(item.pkg),
+      title: item.title,
+      text: item.text,
+      existing: existing,
     );
-    if (word == null || word.trim().isEmpty) return;
-    await AppFilterStore.addWord(item.pkg, word, label: _label(item.pkg));
+    if (words == null || words.isEmpty) return;
+    await AppFilterStore.setKeywords(
+      item.pkg,
+      [...existing, ...words],
+      label: _label(item.pkg),
+    );
     if (!mounted) return;
     await _reclassify(item);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('已给「${_label(item.pkg)}」加过滤词「${word.trim()}」')));
+        content: Text('已给「${_label(item.pkg)}」加 ${words.length} 个过滤词：'
+            '${words.join('、')}')));
+  }
+
+  void _toggleApp(String pkg) {
+    setState(() {
+      if (!_selectedApps.remove(pkg)) _selectedApps.add(pkg);
+      final scoped = _scoped;
+      if (scoped.isNotEmpty && !scoped.any((e) => e.triage.kind == _tab)) {
+        final kinds = [
+          TriageKind.recordable,
+          TriageKind.unparsable,
+          TriageKind.ignored,
+        ];
+        _tab = kinds.firstWhere((k) => scoped.any((e) => e.triage.kind == k),
+            orElse: () => _tab);
+      }
+    });
   }
 
   Future<void> _openAppFilters() async {
@@ -248,6 +270,56 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
                         style: const TextStyle(
                             fontSize: 12, color: Colors.grey, height: 1.5),
                       ),
+                      if (_items.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _selectedApps.isEmpty
+                              ? '看哪个 App：全部（点下面的 App 只看它；可多选）'
+                              : '看哪个 App：已选 ${_selectedApps.length} 个（点「全部」恢复）',
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.grey),
+                        ),
+                        const SizedBox(height: 4),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              ChoiceChip(
+                                label: Text('全部 ${_items.length}'),
+                                selected: _selectedApps.isEmpty,
+                                visualDensity: VisualDensity.compact,
+                                labelStyle: TextStyle(
+                                    fontSize: 12,
+                                    color: _selectedApps.isEmpty
+                                        ? Colors.blueGrey
+                                        : Colors.grey.shade700,
+                                    fontWeight: _selectedApps.isEmpty
+                                        ? FontWeight.w600
+                                        : FontWeight.w400),
+                                onSelected: (_) => setState(_selectedApps.clear),
+                              ),
+                              for (final pkg in _appChoices) ...[
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  label: Text(
+                                      '${_label(pkg)} ${_items.where((e) => e.pkg == pkg).length}'),
+                                  selected: _selectedApps.contains(pkg),
+                                  visualDensity: VisualDensity.compact,
+                                  labelStyle: TextStyle(
+                                      fontSize: 12,
+                                      color: _selectedApps.contains(pkg)
+                                          ? Colors.blueGrey
+                                          : Colors.grey.shade700,
+                                      fontWeight: _selectedApps.contains(pkg)
+                                          ? FontWeight.w600
+                                          : FontWeight.w400),
+                                  onSelected: (_) => _toggleApp(pkg),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
@@ -288,7 +360,11 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
-                                  _emptyTabText(_tab),
+                                  _scoped.isEmpty
+                                      ? '当前选中的 App 都没有通知。\n\n'
+                                          '点上面的「全部」可以看其它 App，'
+                                          '或去「设置 → 抓取哪些 App」补勾目标 App。'
+                                      : _emptyTabText(_tab),
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(
                                       color: Colors.grey, height: 1.6),

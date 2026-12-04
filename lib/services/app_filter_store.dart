@@ -36,6 +36,44 @@ class AppFilterStore {
     return map;
   }
 
+  /// Words that would filter everything if they were chosen, plus pure
+  /// numbers and punctuation: an filter word is matched literally against the
+  /// whole notification, so "RM" or "." must never become one.
+  static const Set<String> _unusable = {
+    'rm', 'myr', 'sgd', 'usd', 'hkd', 'thb', 'idr', 'php', 'vnd', 'cny', 'rmb',
+    'eur', 'gbp', 'aud', 'jpy', 'krw', 'brl', 'inr',
+  };
+
+  /// Word-like fragments of a notification that make sense as filter words.
+  ///
+  /// Used by the picker on 扫描当前通知: the user taps the words in the same
+  /// way they tap fields on a template, so no typing is needed.
+  static List<String> candidates(
+    String title,
+    String text, {
+    Iterable<String> exclude = const [],
+  }) {
+    final out = <String>[];
+    final seen = <String>{};
+    final blocked = exclude
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    final hasLetter = RegExp(r'[A-Za-z\u4e00-\u9fff]');
+    for (final t in ParseTemplateStore.tokenize('$title $text')) {
+      final w = t.text.trim();
+      if (w.length < 2) continue;
+      if (!hasLetter.hasMatch(w)) continue;
+      if (RegExp(r'^[0-9.,]+$').hasMatch(w)) continue;
+      final key = w.toLowerCase();
+      if (_unusable.contains(key)) continue;
+      if (blocked.contains(key)) continue;
+      if (!seen.add(key)) continue;
+      out.add(w);
+    }
+    return out;
+  }
+
   static Future<List<String>> keywordsFor(String pkg) async {
     final all = await ParseTemplateStore.getAll();
     for (final t in all) {

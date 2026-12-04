@@ -104,6 +104,29 @@ void main() {
       expect(all.where((t) => t.ignore && t.package == pkg), isEmpty);
     });
 
+    test('candidate words skip numbers, punctuation and currency codes', () {
+      final words = AppFilterStore.candidates(
+          'MAE', 'You paid RM 20.00 to PARKSON, promo cashback');
+      expect(words, contains('PARKSON'));
+      expect(words, contains('promo'));
+      expect(words, contains('cashback'));
+      expect(words, isNot(contains('RM')));
+      expect(words, isNot(contains('20.00')));
+      expect(words, isNot(contains(',')));
+      expect(words, isNot(contains('You'.toUpperCase())));
+    });
+
+    test('candidate words are de-duplicated and already-used words are left out',
+        () {
+      final words = AppFilterStore.candidates(
+          'Promo', 'promo PROMO promo',
+          exclude: ['promo']);
+      expect(words, isEmpty);
+      final again = AppFilterStore.candidates('Promo', 'promo parkson PROMO');
+      expect(again.toSet().length, again.length);
+      expect(again.first, 'Promo');
+    });
+
     test('filters are kept per app', () async {
       await AppFilterStore.setKeywords(pkg, ['promo'], label: 'Bank');
       await AppFilterStore.setKeywords(

@@ -288,3 +288,14 @@ android/app/build.gradle.kts               # compileSdk=36
 - `CaptureImporter.import(..., force: true)` 允许对「已过滤」的通知强行补录（原来会被静默挡回 null）。
 - 新测试 `test/notification_triage_test.dart` 9 条：可补录 / 无金额 / App 过滤词 / 通用过滤词 /
   模板未命中 / 过滤词的存取与去重 / 删空删规则 / 按 App 隔离。
+
+## 15. 点词加过滤 + 扫描页按 App 看（v3.9aq / 80）
+
+- 扫描页「加过滤词」改用 `showFilterWordPicker()`（`lib/widgets/filter_word_picker.dart`）：
+  标题/正文的词逐个可点，多选后一次加入；与模板标注同一套 `ParseTemplateStore.tokenize`
+  词边界，另留手动输入（中文词只能手输，因为 tokenize 只切拉丁词）。
+- 候选词提取在 `AppFilterStore.candidates()`：剔除纯数字、标点、单字符和 RM/USD 等
+  币种码（这些一旦成为过滤词会命中每一条通知）；已存在的过滤词不再重复显示。
+- 扫描页新增「看哪个 App」chips：`全部` + 每个有通知的 App（带条数），可单选也可多选，
+  页签计数与空态文案都跟随该选择；某个 App 的通知被录完会自动退出该选择。
+- 测试新增 4 条（候选词过滤规则 2 条 + 选择器组件 2 条），合计 73 条全过。
