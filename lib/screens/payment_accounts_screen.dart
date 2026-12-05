@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/account_balance.dart';
 import '../services/payment_accounts.dart';
 import '../widgets/payment_account_dialog.dart';
 
@@ -19,6 +20,7 @@ class PaymentAccountsScreen extends StatefulWidget {
 
 class _PaymentAccountsScreenState extends State<PaymentAccountsScreen> {
   List<PaymentAccount> _accounts = [];
+  Map<String, AccountBalance> _balances = {};
   bool _loading = true;
 
   @override
@@ -29,12 +31,17 @@ class _PaymentAccountsScreenState extends State<PaymentAccountsScreen> {
 
   Future<void> _load() async {
     final accounts = await PaymentAccountStore.getAll();
+    final balances = await AccountBalanceService.computeAll();
     if (!mounted) return;
     setState(() {
       _accounts = accounts;
+      _balances = {for (final b in balances) b.account.id: b};
       _loading = false;
     });
   }
+
+  double get _totalBalance =>
+      _balances.values.fold<double>(0, (sum, b) => sum + b.current);
 
   Future<void> _add([String? category]) async {
     final draft = await showPaymentAccountDialog(
@@ -83,12 +90,33 @@ class _PaymentAccountsScreenState extends State<PaymentAccountsScreen> {
           : ListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                   child: Text(
                     '按类别分组；一个类别下可以有多张卡 / 多个钱包。'
                     '记录表单和解析模板都从这里取账户，加一次就两边都能选。',
-                    style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.4),
+                    style: const TextStyle(
+                        fontSize: 12, color: Colors.grey, height: 1.4),
+                  ),
+                ),
+                Card(
+                  margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.account_balance_wallet, size: 18),
+                        const SizedBox(width: 8),
+                        const Text('账户合计',
+                            style: TextStyle(fontSize: 13)),
+                        const Spacer(),
+                        Text(
+                          'RM ${_totalBalance.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 for (final cat in PaymentCategories.all) _group(cat),
@@ -142,10 +170,18 @@ class _PaymentAccountsScreenState extends State<PaymentAccountsScreen> {
               dense: true,
               contentPadding: const EdgeInsets.only(left: 40, right: 8),
               title: Text(a.display),
-              subtitle: a.last4.trim().isEmpty
-                  ? const Text('未填尾号', style: TextStyle(fontSize: 11))
-                  : Text('尾号 ${a.last4}',
-                      style: const TextStyle(fontSize: 11)),
+              subtitle: Text(
+                [
+                  if (a.last4.trim().isNotEmpty) '尾号 ${a.last4}',
+                  if (_balances[a.id] != null)
+                    '余额 RM ${_balances[a.id]!.current.toStringAsFixed(2)}'
+                  else
+                    '未设初始金额',
+                  if (_balances[a.id] != null && a.balanceFrom.trim().isNotEmpty)
+                    '自 ${a.balanceFrom}',
+                ].join(' · '),
+                style: const TextStyle(fontSize: 11),
+              ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

@@ -6,7 +6,7 @@ class DatabaseHelper {
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
 
-  static const int _version = 6;
+  static const int _version = 7;
 
   Database? _db;
 
@@ -48,7 +48,10 @@ class DatabaseHelper {
             currency_amount REAL,
             fx_rate REAL,
             kind TEXT NOT NULL DEFAULT 'expense',
-            counterparty TEXT NOT NULL DEFAULT ''
+            counterparty TEXT NOT NULL DEFAULT '',
+            from_account TEXT NOT NULL DEFAULT '',
+            to_account TEXT NOT NULL DEFAULT '',
+            settle_scope TEXT NOT NULL DEFAULT ''
           )
         ''');
         await db.execute(
@@ -103,6 +106,17 @@ class DatabaseHelper {
           // toggle, so default to participating (1) to keep old debt splits.
           await db.execute(
               "ALTER TABLE expenses ADD COLUMN payer_participates INTEGER NOT NULL DEFAULT 1");
+        }
+        if (oldVersion < 7) {
+          // Account-to-account transfers (from/to) and the scope a personal
+          // settlement is applied to. Old rows have neither, which keeps every
+          // existing record meaning exactly what it meant before.
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN from_account TEXT NOT NULL DEFAULT ''");
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN to_account TEXT NOT NULL DEFAULT ''");
+          await db.execute(
+              "ALTER TABLE expenses ADD COLUMN settle_scope TEXT NOT NULL DEFAULT ''");
         }
       },
     );

@@ -42,7 +42,8 @@ class ExpenseRepository extends ChangeNotifier {
   /// Spending + repayments, i.e. everything the "记录" tab shows.
   Future<List<Expense>> getLedger() async {
     final rows = await _db.query(
-        "SELECT * FROM expenses WHERE kind IN ('expense', 'transfer') "
+        "SELECT * FROM expenses "
+        "WHERE kind IN ('expense', 'transfer', 'move', 'settle') "
         'ORDER BY created_at DESC');
     return rows.map(Expense.fromMap).toList();
   }

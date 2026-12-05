@@ -26,12 +26,30 @@ class PaymentAccount {
   /// One of [PaymentCategories.all].
   final String category;
 
+  /// Money the account held when tracking started, used as the baseline of
+  /// the running balance shown on 账户余额.
+  final double initialBalance;
+
+  /// First day the balance counts from ('yyyy-MM-dd'). Empty = every record
+  /// counts (the baseline is the account's balance before the first record).
+  final String balanceFrom;
+
   const PaymentAccount({
     required this.id,
     required this.label,
     this.last4 = '',
     this.category = PaymentCategories.creditCard,
+    this.initialBalance = 0,
+    this.balanceFrom = '',
   });
+
+  DateTime? get balanceStart {
+    final raw = balanceFrom.trim();
+    if (raw.length < 10) return null;
+    return DateTime.tryParse(raw.substring(0, 10));
+  }
+
+  bool get hasInitial => initialBalance.abs() > 0.004 || balanceFrom.isNotEmpty;
 
   /// What gets written into the record: category is kept out of the text so
   /// the statistics can group by card, not just by type.
@@ -49,6 +67,8 @@ class PaymentAccount {
         'label': label,
         'last4': last4,
         'category': category,
+        'initialBalance': initialBalance,
+        'balanceFrom': balanceFrom,
       };
 
   static PaymentAccount fromJson(Map<String, dynamic> j) => PaymentAccount(
@@ -56,6 +76,24 @@ class PaymentAccount {
         label: (j['label'] ?? '').toString(),
         last4: (j['last4'] ?? '').toString(),
         category: (j['category'] ?? PaymentCategories.creditCard).toString(),
+        initialBalance: (j['initialBalance'] as num?)?.toDouble() ?? 0,
+        balanceFrom: (j['balanceFrom'] ?? '').toString(),
+      );
+
+  PaymentAccount copyWith({
+    String? label,
+    String? last4,
+    String? category,
+    double? initialBalance,
+    String? balanceFrom,
+  }) =>
+      PaymentAccount(
+        id: id,
+        label: label ?? this.label,
+        last4: last4 ?? this.last4,
+        category: category ?? this.category,
+        initialBalance: initialBalance ?? this.initialBalance,
+        balanceFrom: balanceFrom ?? this.balanceFrom,
       );
 }
 
@@ -112,6 +150,8 @@ class PaymentAccountStore {
     required String label,
     String last4 = '',
     String category = PaymentCategories.creditCard,
+    double initialBalance = 0,
+    String balanceFrom = '',
   }) async {
     final all = await getAll();
     final acct = PaymentAccount(
@@ -119,6 +159,8 @@ class PaymentAccountStore {
       label: label.trim(),
       last4: last4.trim(),
       category: category,
+      initialBalance: initialBalance,
+      balanceFrom: balanceFrom,
     );
     await saveAll([...all, acct]);
     return acct;

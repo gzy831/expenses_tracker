@@ -65,6 +65,14 @@ class _ExpenseListScreenState extends State<ExpenseListScreen> {
   }
 
   Future<void> _openAdd([Expense? existing]) async {
+    if (existing != null && (existing.isMove || existing.isSettle)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(existing.isMove
+            ? '转账记录在「设置 → 账户转账」里修改或删除'
+            : '结算记录在「设置 → 个人结算」里修改或删除'),
+      ));
+      return;
+    }
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => AddExpenseScreen(expense: existing)),
     );
@@ -332,12 +340,19 @@ class _ExpenseTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isTransfer = expense.isTransfer;
-    final color = isTransfer
+    final isMove = expense.isMove;
+    final isSettle = expense.isSettle;
+    final color = (isTransfer || isMove || isSettle)
         ? Theme.of(context).colorScheme.tertiary
         : categoryColor(expense.category);
     final time = DateFormat('HH:mm').format(expense.dateTime);
     final parts = <String>[
-      if (isTransfer)
+      if (isMove)
+        '${expense.fromAccount} → ${expense.toAccount}'
+      else if (isSettle)
+        '${expense.payerName == '我' ? '我还 ${expense.counterparty.trim()}' : '${expense.payerName} 还我'}'
+            ' · ${expense.scope.label}'
+      else if (isTransfer)
         '还款 → ${expense.counterparty.isEmpty ? '未填收款方' : expense.counterparty}'
       else
         expense.categoryLabel,
@@ -346,12 +361,14 @@ class _ExpenseTile extends StatelessWidget {
     if (expense.shop.isNotEmpty && expense.shop != expense.merchant) {
       parts.insert(0, expense.shop);
     }
-    if (expense.paymentMethod != '其他' && expense.paymentMethod.isNotEmpty) {
-      parts.add(expense.paymentMethod);
-    }
+    // 别人付款时付款方式本来就没有意义，不展示以免误读。
+    final showPayment = expense.paymentMethod.isNotEmpty &&
+        expense.paymentMethod != '其他' &&
+        (expense.payerName == '我' || !expense.isExpense);
+    if (showPayment) parts.add(expense.paymentMethod);
     if (expense.location.isNotEmpty) parts.add(expense.location);
     final firstLine = parts.join(' · ');
-    final second = _splitSummary();
+    final second = (isMove || isSettle) ? '' : _splitSummary();
     final amountText = expense.isForeignCurrency
         ? '${Currencies.options[expense.currency] ?? expense.currency} '
             '${expense.amountInCurrency.toStringAsFixed(2)}'

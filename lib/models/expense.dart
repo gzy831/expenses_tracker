@@ -40,7 +40,21 @@ class RecordKind {
   static const String income = 'income';
   static const String transfer = 'transfer';
 
-  static const List<String> all = [expense, income, transfer];
+  /// Money moved between the user's own accounts (Maybank → TNG). Not income,
+  /// not spending, no debt involved.
+  static const String move = 'move';
+
+  /// A personal settlement with someone: they pay the user (their debt shrinks
+  /// and an account grows) or the user pays them (the other way round).
+  static const String settle = 'settle';
+
+  static const List<String> all = [
+    expense,
+    income,
+    transfer,
+    move,
+    settle,
+  ];
 
   static String label(String k) {
     switch (k) {
@@ -48,6 +62,10 @@ class RecordKind {
         return '收入';
       case transfer:
         return '还款';
+      case move:
+        return '转账';
+      case settle:
+        return '结算';
       default:
         return '支出';
     }
@@ -103,6 +121,17 @@ class Expense {
   double? currencyAmount; // original amount in [currency] (null => == amount)
   double? fxRate; // rate used to convert [currencyAmount] to RM
 
+  /// Account-to-account transfer (kind = move): the account money left.
+  String fromAccount;
+
+  /// Account-to-account transfer (kind = move): the account money landed in.
+  String toAccount;
+
+  /// Settlement scope as JSON (kind = settle): a bill month and/or the exact
+  /// expense + participant shares this settlement is meant to clear. Empty
+  /// means "oldest debt first".
+  String settleScope;
+
   Expense({
     this.id,
     required this.amount,
@@ -128,6 +157,9 @@ class Expense {
     this.currency = 'RM',
     this.currencyAmount,
     this.fxRate,
+    this.fromAccount = '',
+    this.toAccount = '',
+    this.settleScope = '',
   });
 
   factory Expense.fromMap(Map<String, Object?> m) {
@@ -159,6 +191,9 @@ class Expense {
       currency: cur,
       currencyAmount: curAmount?.toDouble(),
       fxRate: fx?.toDouble(),
+      fromAccount: (m['from_account'] as String?) ?? '',
+      toAccount: (m['to_account'] as String?) ?? '',
+      settleScope: (m['settle_scope'] as String?) ?? '',
     );
   }
 
@@ -187,6 +222,9 @@ class Expense {
         'currency': currency,
         'currency_amount': currencyAmount,
         'fx_rate': fxRate,
+        'from_account': fromAccount,
+        'to_account': toAccount,
+        'settle_scope': settleScope,
       };
 
   static bool _decodeBool(Object? raw, bool fallback) {
@@ -226,6 +264,22 @@ class Expense {
   bool get isIncome => kind == RecordKind.income;
   bool get isTransfer => kind == RecordKind.transfer;
   bool get isExpense => kind == RecordKind.expense;
+  bool get isMove => kind == RecordKind.move;
+  bool get isSettle => kind == RecordKind.settle;
+
+  /// True when this record takes money out of / puts money into one of the
+  /// user's own accounts. A bill paid by somebody else never does.
+  bool get touchesMyAccount {
+    if (isMove) return fromAccount.trim().isNotEmpty ||
+        toAccount.trim().isNotEmpty;
+    if (isExpense) return payerName == '我' && paymentMethod.trim().isNotEmpty;
+    return paymentMethod.trim().isNotEmpty;
+  }
+
+  /// Settlement direction: true when the other person pays the user.
+  bool get settlesIntoMyHand => isSettle && payerName != '我';
+
+  SettleScope get scope => SettleScope.decode(settleScope);
 
   String get kindLabel => RecordKind.label(kind);
 
@@ -431,5 +485,94 @@ class Currencies {
         return 'INR';
     }
     return null;
+  }
+}
+
+/// One concrete share a settlement is meant to clear: the participant's part
+/// of a specific expense record.
+class SettleTarget {
+  final int? expenseId;
+  final String person;
+
+  const SettleTarget({this.expenseId, required this.person});
+
+  Map<String, dynamic> toJson() => {
+        if (expenseId != null) 'expenseId': expenseId,
+        'person': person,
+      };
+
+  static SettleTarget? fromJson(dynamic j) {
+    if (j is! Map) return null;
+    final person = (j['person'] ?? '').toString().trim();
+    if (person.isEmpty) return null;
+    return SettleTarget(
+      expenseId: (j['expenseId'] as num?)?.toInt(),
+      person: person,
+    );
+  }
+}
+
+/// Which debts a settlement is applied to first.
+///
+/// Empty scope = "oldest month first" (the behaviour 还款 already had).
+/// A [month] pins the settlement to that bill month; [targets] pin it to
+/// exactly those expense shares.
+class SettleScope {
+  final String month; // 'yyyy-MM', empty = any month
+  final List<SettleTarget> targets;
+
+  const SettleScope({this.month = '', this.targets = const []});
+
+  static const SettleScope empty = SettleScope();
+
+  bool get isEmpty => month.trim().isEmpty && targets.isEmpty;
+
+  bool get hasMonth => month.trim().isNotEmpty;
+
+  /// First day of the pinned month, or null.
+  DateTime? get monthDate {
+    final raw = month.trim();
+    if (raw.length < 7) return null;
+    final y = int.tryParse(raw.substring(0, 4));
+    final m = int.tryParse(raw.substring(5, 7));
+    if (y == null || m == null || m < 1 || m > 12) return null;
+    return DateTime(y, m, 1);
+  }
+
+  String get label {
+    final parts = <String>[];
+    final md = monthDate;
+    if (md != null) parts.add('${md.year}-${md.month.toString().padLeft(2, '0')} 月');
+    if (targets.isNotEmpty) {
+      parts.add('指定 ${targets.length} 笔');
+    }
+    return parts.isEmpty ? '全部（最早欠款优先）' : parts.join(' · ');
+  }
+
+  String encode() {
+    if (isEmpty) return '';
+    return jsonEncode({
+      if (month.trim().isNotEmpty) 'month': month.trim(),
+      if (targets.isNotEmpty)
+        'targets': targets.map((e) => e.toJson()).toList(),
+    });
+  }
+
+  static SettleScope decode(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return empty;
+    try {
+      final v = jsonDecode(raw);
+      if (v is! Map) return empty;
+      final month = (v['month'] ?? '').toString().trim();
+      final targets = (v['targets'] is List)
+          ? (v['targets'] as List)
+              .map(SettleTarget.fromJson)
+              .whereType<SettleTarget>()
+              .toList()
+          : <SettleTarget>[];
+      return SettleScope(month: month, targets: targets);
+    } catch (_) {
+      return empty;
+    }
   }
 }

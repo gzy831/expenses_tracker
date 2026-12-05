@@ -1056,26 +1056,43 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             ),
             ],
             const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              initialValue: _paymentOptions.contains(_paymentMethod)
-                  ? _paymentMethod
-                  : null,
-              decoration: InputDecoration(
-                labelText: '付款方式',
-                hintText: '还没选，点右边 ＋ 添加或直接选',
-                prefixIcon: const Icon(Icons.payment),
-                border: const OutlineInputBorder(),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.add_circle_outline),
-                  tooltip: '新增卡 / 账户',
-                  onPressed: _addPaymentMethodDialog,
+            if (_isExpenseKind && _payerName != '我')
+              // Somebody else fronted the money: nothing left this user's
+              // account, so there is no account to pick.
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: '付款方式',
+                  prefixIcon: Icon(Icons.payment),
+                  border: OutlineInputBorder(),
                 ),
+                child: Text(
+                  '$_payerName 付款，不经过我的账户，不用填付款方式',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              )
+            else
+              DropdownButtonFormField<String>(
+                initialValue: _paymentOptions.contains(_paymentMethod)
+                    ? _paymentMethod
+                    : null,
+                decoration: InputDecoration(
+                  labelText: _isIncome ? '入账账户' : '付款方式',
+                  hintText: _isIncome
+                      ? '这笔钱进了哪个账户'
+                      : '还没选，点右边 ＋ 添加或直接选',
+                  prefixIcon: const Icon(Icons.payment),
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.add_circle_outline),
+                    tooltip: '新增卡 / 账户',
+                    onPressed: _addPaymentMethodDialog,
+                  ),
+                ),
+                items: _paymentOptions
+                    .map((p) => DropdownMenuItem(value: p, child: Text(p)))
+                    .toList(),
+                onChanged: (v) => setState(() => _paymentMethod = v ?? ''),
               ),
-              items: _paymentOptions
-                  .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                  .toList(),
-              onChanged: (v) => setState(() => _paymentMethod = v ?? ''),
-            ),
             const SizedBox(height: 16),
             if (_showPlaceSections)
               Row(

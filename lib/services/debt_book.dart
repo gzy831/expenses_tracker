@@ -6,6 +6,10 @@ class DebtItem {
   final String debtor;
   final String creditor;
   final DateTime month;
+
+  /// The record this share came from, so a settlement can be pinned to one
+  /// exact bill instead of the oldest one.
+  final int? expenseId;
   final double amount;
   double remaining;
   final String note;
@@ -14,6 +18,7 @@ class DebtItem {
     required this.debtor,
     required this.creditor,
     required this.month,
+    this.expenseId,
     required this.amount,
     required this.remaining,
     this.note = '',
@@ -50,9 +55,10 @@ class DebtBook {
           debtor: entry.key,
           creditor: e.payerName,
           month: e.billMonth,
+          expenseId: e.id,
           amount: entry.value,
           remaining: entry.value,
-          note: e.merchant,
+          note: e.displayName,
         ));
       }
     }
@@ -63,7 +69,12 @@ class DebtBook {
       return c != 0 ? c : a.debtor.compareTo(b.debtor);
     });
 
-    final payments = records.where((e) => e.isTransfer).toList()
+    // Repayments and settlements both clear debt; a settlement may name the
+    // month or the exact shares it is meant for, and only falls back to the
+    // oldest month when there is money left over.
+    final payments = records
+        .where((e) => e.isTransfer || e.isSettle)
+        .toList()
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
     final prepayments = <PrepaymentItem>[];
@@ -72,6 +83,30 @@ class DebtBook {
       final from = p.payerName;
       final to = p.counterparty.trim();
       if (to.isEmpty) continue;
+
+      final scope = p.isSettle ? p.scope : SettleScope.empty;
+      if (!scope.isEmpty) {
+        final month = scope.monthDate;
+        for (final it in items) {
+          if (left <= 0.004) break;
+          if (it.debtor != from || it.creditor != to || it.settled) continue;
+          if (month != null &&
+              (it.month.year != month.year || it.month.month != month.month)) {
+            continue;
+          }
+          if (scope.targets.isNotEmpty) {
+            final pinned = scope.targets.any((t) =>
+                t.person == it.debtor &&
+                (t.expenseId == null || t.expenseId == it.expenseId));
+            if (!pinned) continue;
+          }
+          final use = left >= it.remaining ? it.remaining : left;
+          it.remaining -= use;
+          left -= use;
+        }
+      }
+
+      // Whatever the scope did not cover goes to the oldest outstanding bill.
       for (final it in items) {
         if (left <= 0.004) break;
         if (it.debtor != from || it.creditor != to || it.settled) continue;
@@ -115,6 +150,11 @@ class DebtBook {
   /// [me]'s own outstanding total (receivable − payable).
   double netFor(String me) =>
       _sum(owedToMe(me)) - _sum(iOwe(me));
+
+  /// Net position with one person: positive = they still owe you,
+  /// negative = you still owe them. This is the number 结算 shows.
+  double netForPerson(String me, String person) =>
+      (owedToMe(me)[person] ?? 0) - (iOwe(me)[person] ?? 0);
 
   double _sum(Map<String, double> m) =>
       m.values.fold<double>(0, (a, b) => a + b);

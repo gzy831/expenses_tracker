@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../db/expense_repository.dart';
 import '../models/expense.dart';
 import '../services/debt_book.dart';
+import 'settle_screen.dart';
 import '../services/settings_store.dart';
 import '../widgets/category_style.dart';
 
@@ -285,6 +286,12 @@ class _StatsScreenState extends State<StatsScreen> {
 
   /// Who owes whom, with the bill month each leftover amount belongs to and a
   /// per-person filter ("只看某人").
+  Future<void> _openSettle() async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const SettleScreen()));
+    _load();
+  }
+
   Widget _buildDebts() {
     final me = _myName;
     final owedToMe = _debt.owedToMe(me);
@@ -339,6 +346,22 @@ class _StatsScreenState extends State<StatsScreen> {
         ] else ...[
           _personDetail(filter, owedToMe[filter] ?? 0, iOwe[filter] ?? 0),
         ],
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '我的净额（应收 − 应付） RM ${_debt.netFor(me).toStringAsFixed(2)}',
+                style: const TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _openSettle(),
+              child: const Text('去结算'),
+            ),
+          ],
+        ),
         if (_debt.prepaidBy(me).isNotEmpty) ...[
           const SizedBox(height: 12),
           for (final p in _debt.prepaidBy(me))
@@ -416,6 +439,27 @@ class _StatsScreenState extends State<StatsScreen> {
             Text('应收 RM ${owedToMe.toStringAsFixed(2)}'
                 ' · 应付 RM ${iOwe.toStringAsFixed(2)}',
                 style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '净额 ${_debt.netForPerson(_myName, person) >= 0 ? '还欠我' : '我欠他'}'
+                ' RM ${_debt.netForPerson(_myName, person).abs().toStringAsFixed(2)}',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: _debt.netForPerson(_myName, person) >= 0
+                      ? Colors.green.shade700
+                      : Colors.red.shade700,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _openSettle(),
+              child: const Text('去结算'),
+            ),
           ],
         ),
         const SizedBox(height: 8),

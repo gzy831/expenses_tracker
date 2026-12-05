@@ -9,6 +9,8 @@ import '../services/currency_rates.dart';
 import '../services/merchant_classifier.dart';
 import '../services/notification_listener.dart';
 import 'payment_accounts_screen.dart';
+import 'settle_screen.dart';
+import 'transfer_screen.dart';
 import '../services/settings_store.dart';
 import 'capture_apps_screen.dart';
 import 'catalog_screen.dart';
@@ -681,6 +683,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 await Navigator.of(context).push(
                   MaterialPageRoute(
                       builder: (_) => const PaymentAccountsScreen()),
+                );
+                _load();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.swap_horiz),
+              title: const Text('账户转账'),
+              subtitle: const Text('账户之间搬钱（Maybank → TNG 充值等），只改余额，不算消费'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const TransferScreen()),
+                );
+                _load();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.handshake_outlined),
+              title: const Text('个人结算'),
+              subtitle: const Text('对方还我 / 我还对方，可指定月份或某几笔账，金额可自定义'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const SettleScreen()),
                 );
                 _load();
               },
