@@ -90,6 +90,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   int _mode = 2;
   final Map<int, TextSpanRange> _spans = {};
 
+  /// Words tapped while building an ignore keyword, by their start offset.
+  /// Several taps form one phrase instead of one keyword per word.
+  final Set<int> _ignSelTitle = {};
+  final Set<int> _ignSelBody = {};
+
   String _amountFrom = 'firstNumber';
   String _currencyFrom = 'marker';
 
@@ -140,6 +145,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _currencyFrom = (e?.currencyFrom ?? 'marker');
     _structureLocked =
         e != null && !e.ignore && e.sampleText.trim().isNotEmpty;
+    // Re-opening a taught template must show the words it was taught with:
+    // otherwise the chips look untouched and the saved rules look invented.
+    if (e != null && !e.ignore && _sampleCtrl.text.trim().isNotEmpty) {
+      _adoptTaughtLayout();
+      _applySelectionFromSpecs(_primaryAsVariant);
+    }
     _loadAccounts();
   }
 
@@ -185,8 +196,14 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _amountFrom = t?.amountFrom ?? 'firstNumber';
     _currencyFrom = t?.currencyFrom ?? 'marker';
     _spans.clear();
+    _ignSelTitle.clear();
+    _ignSelBody.clear();
     _structureLocked =
         t != null && !t.ignore && t.sampleText.trim().isNotEmpty;
+    if (t != null && !t.ignore && _sampleCtrl.text.trim().isNotEmpty) {
+      _adoptTaughtLayout();
+      _applySelectionFromSpecs(_primaryAsVariant);
+    }
     setState(() {});
   }
 
@@ -195,6 +212,39 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       .map((e) => e.trim())
       .where((e) => e.isNotEmpty)
       .toList();
+
+  /// Every place each keyword appears in [text], so the word chips can show
+  /// which part of the notification a phrase already covers.
+  List<TextSpanRange> _keywordRanges(String text, List<String> words) {
+    final out = <TextSpanRange>[];
+    final lower = text.toLowerCase();
+    for (final w in words) {
+      final k = w.trim().toLowerCase();
+      if (k.isEmpty) continue;
+      var i = lower.indexOf(k);
+      while (i >= 0) {
+        out.add(TextSpanRange(i, i + k.length));
+        i = lower.indexOf(k, i + k.length);
+      }
+    }
+    return out;
+  }
+
+  /// The phrase built from the tapped words, in the order they appear.
+  String _phraseFrom(String text, Set<int> sel) {
+    if (sel.isEmpty) return '';
+    final toks = ParseTemplateStore.tokenize(text)
+        .where((t) => sel.contains(t.start))
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    if (toks.isEmpty) return '';
+    return text
+        .substring(toks.first.start, toks.last.end)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'^[\s:,;\-–—]+'), '')
+        .replaceAll(RegExp(r'[\s:,;\-–—]+$'), '')
+        .trim();
+  }
 
   void _toggleKeyword(TextEditingController ctrl, String word) {
     final w = word.trim();
@@ -1005,6 +1055,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             ),
             onChanged: (_) {
               _spans.clear();
+              _ignSelBody.clear();
               setState(() {});
             },
           ),
@@ -1043,7 +1094,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 border: OutlineInputBorder(),
                 isDense: true,
               ),
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _ignSelTitle.clear()),
             ),
           ] else ...[
             const SizedBox(height: 10),
@@ -1064,11 +1115,14 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
           ],
           if (_ignore) ...[
             _ignorePart('标题', _titleCtrl, _ignoreTitleCtrl,
-                hint: 'Promotion', help: '点在标题里的词 → 标题关键词'),
+                sel: _ignSelTitle,
+                hint: 'Promotion',
+                help: '点一个或多个字组成短语，再点「加入关键词」；标题里出现这个短语就整条忽略'),
             const SizedBox(height: 12),
             _ignorePart('正文', _sampleCtrl, _ignoreBodyCtrl,
+                sel: _ignSelBody,
                 hint: 'cashback, promo, OTP',
-                help: '点在正文里的词 → 正文关键词'),
+                help: '点一个或多个字组成短语，再点「加入关键词」；正文里出现这个短语就整条忽略'),
             const SizedBox(height: 16),
           ] else ...[
             _structureCard(),
@@ -1129,12 +1183,16 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     String label,
     TextEditingController textCtrl,
     TextEditingController kwCtrl, {
+    Set<int>? sel,
     String hint = '',
     String help = '',
   }) {
     final text = textCtrl.text.trim();
     final tokens = ParseTemplateStore.tokenize(text);
     final words = _splitCsv(kwCtrl.text);
+    final picked = sel ?? <int>{};
+    final ranges = _keywordRanges(text, words);
+    final phrase = _phraseFrom(text, picked);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -1163,16 +1221,23 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 children: [
                   for (final t in tokens)
                     InkWell(
-                      onTap: () => _toggleKeyword(kwCtrl, t.text),
+                      onTap: () => setState(() {
+                        if (picked.contains(t.start)) {
+                          picked.remove(t.start);
+                        } else {
+                          picked.add(t.start);
+                        }
+                      }),
                       borderRadius: BorderRadius.circular(4),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 3, vertical: 2),
                         decoration: BoxDecoration(
-                          color: words.any((w) =>
-                                  w.toLowerCase() == t.text.toLowerCase())
-                              ? Colors.teal.withValues(alpha: 0.25)
-                              : Colors.grey.shade100,
+                          color: picked.contains(t.start)
+                              ? Colors.teal.withValues(alpha: 0.55)
+                              : ranges.any((r) => r.containsToken(t))
+                                  ? Colors.teal.withValues(alpha: 0.2)
+                                  : Colors.grey.shade100,
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(t.text,
@@ -1181,6 +1246,35 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                     ),
                 ],
               ),
+              if (phrase.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('已选：$phrase',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.teal)),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(picked.clear),
+                      child: const Text('清空', style: TextStyle(fontSize: 12)),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () {
+                        _toggleKeyword(kwCtrl, phrase);
+                        setState(picked.clear);
+                      },
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('加入关键词',
+                          style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 6),
               Text(help,
                   style:
@@ -1528,6 +1622,23 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   /// Highlights the words a layout's rules point at, so opening the pencil
   /// shows the same selection it was saved with.
+  /// The parser picks a layout by rules, and the one taught from this very
+  /// notification always wins. When that is not the primary, the editor shows
+  /// and saves *that* layout's rules — otherwise the boxes would describe a
+  /// rule the app no longer uses, and the preview would contradict them.
+  void _adoptTaughtLayout() {
+    final all = <StructureVariant>[_primaryAsVariant, ..._variants];
+    final (index, _) = ExpenseParser.pickLayout(
+        all, _titleCtrl.text.trim(), _sampleCtrl.text.trim());
+    if (index <= 0) return;
+    final v = all[index];
+    _shopFromCtrl.text = v.shopFrom;
+    _placeFromCtrl.text = v.placeFrom;
+    _paymentFromCtrl.text = v.paymentFrom;
+    _amountFrom = v.amountFrom;
+    _currencyFrom = v.currencyFrom;
+  }
+
   void _applySelectionFromSpecs(StructureVariant v) {
     final p = ExpenseParser.parseStructured(
       '',
@@ -1539,9 +1650,56 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       currencyFrom: v.currencyFrom,
     );
     _spans.clear();
+    _spanForAmountAndCurrency(v, p?.currency ?? '');
     _spanForValue(2, p?.shop);
     _spanForValue(3, p?.address);
     _spanForValue(4, p?.paymentMethod);
+  }
+
+  /// Marks the amount and currency words a layout reads, so the 金额 / 货币
+  /// chips show what was chosen when the template was taught.
+  void _spanForAmountAndCurrency(StructureVariant v, String currency) {
+    final raw = _sampleCtrl.text;
+    if (raw.isEmpty) return;
+    final lower = raw.toLowerCase();
+    final nums = _tokens
+        .where((t) => RegExp(r'^[0-9][0-9.,]*$').hasMatch(t.text))
+        .toList();
+    if (nums.isEmpty) return;
+    TemplateToken? amount;
+    final spec = v.amountFrom.trim().toLowerCase();
+    if (spec.startsWith('after:')) {
+      final w = spec.substring(6).trim();
+      final at = w.isEmpty ? -1 : lower.indexOf(w);
+      if (at >= 0) {
+        for (final t in nums) {
+          if (t.start >= at + w.length) {
+            amount = t;
+            break;
+          }
+        }
+      }
+    }
+    amount ??= nums.first;
+    _spans[0] = TextSpanRange(amount.start, amount.end);
+
+    // Currency: a pinned literal, otherwise the symbol glued to the amount.
+    final curSpec = v.currencyFrom.trim();
+    String want = curSpec.isNotEmpty && curSpec != 'marker' ? curSpec : '';
+    if (want.isEmpty && currency.isNotEmpty && currency != 'RM') want = currency;
+    TemplateToken? cur;
+    for (final t in _tokens) {
+      if (t.end > amount.start) break;
+      final same = want.isEmpty
+          ? RegExp(r'^(RM|MYR|SGD|USD|EUR|GBP|CNY|RMB|THB|JPY|AUD|INR|¥|€|£|\$)$',
+                  caseSensitive: false)
+              .hasMatch(t.text)
+          : t.text.toLowerCase() == want.toLowerCase();
+      if (same) cur = t;
+    }
+    if (cur != null && amount.start - cur.end <= 2) {
+      _spans[1] = TextSpanRange(cur.start, cur.end);
+    }
   }
 
   /// Widens [value] back to the tapped words that produced it.

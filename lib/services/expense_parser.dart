@@ -132,10 +132,21 @@ class ExpenseParser {
     return raw.any(name.contains);
   }
 
+  static String _normText(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+
   /// Ties go to the earlier entry, so the primary structure keeps its priority.
+  ///
+  /// A layout taught from *this very text* wins outright: the notification was
+  /// annotated word by word, so its rules are the truth for it. Without that,
+  /// an older layout whose stop word happens to appear earlier in the sentence
+  /// could outscore the one the user just taught (e.g. "for your My50 Pass"
+  /// read as shop = "your My50 Pass" instead of "My50 Pass").
   static (int, ParsedExpense?) pickLayout(
       List<StructureVariant> layouts, String title, String text) {
     final hay = '$title $text';
+    final keyBody = _normText(text);
+    final keyFull = _normText(hay);
     var bestIndex = -1;
     ParsedExpense? best;
     var bestScore = -1;
@@ -151,7 +162,11 @@ class ExpenseParser {
         currencyFrom: v.currencyFrom,
       );
       if (st == null || st.amount == null) continue;
-      final score = layoutScore(v, hay, st);
+      var score = layoutScore(v, hay, st);
+      final taught = _normText(v.sampleText);
+      if (taught.isNotEmpty && (taught == keyBody || taught == keyFull)) {
+        score += 100;
+      }
       if (score > bestScore) {
         best = st;
         bestIndex = i;
