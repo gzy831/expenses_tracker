@@ -114,8 +114,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final incoming = widget.initialSample?.trim() ?? '';
     final sample = incoming.isNotEmpty ? incoming : (e?.sampleText ?? '');
     _sampleCtrl = TextEditingController(text: sample);
+    // A freshly opened notification wins over the stored sample: its title
+    // belongs to the text now in the box, not to the rule taught earlier.
+    final incomingTitle = widget.initialTitle?.trim() ?? '';
     _titleCtrl = TextEditingController(
-        text: (e?.sampleTitle ?? widget.initialTitle ?? '').trim());
+        text: incomingTitle.isNotEmpty
+            ? incomingTitle
+            : (e?.sampleTitle ?? '').trim());
     _ignoreBodyCtrl = TextEditingController(
         text: (e?.ignoreBodyKeywords ?? const []).join(', '));
     _ignoreTitleCtrl = TextEditingController(
@@ -993,8 +998,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             controller: _sampleCtrl,
             maxLines: 4,
             decoration: const InputDecoration(
-              labelText: '示例通知原文',
-              hintText: '把收到的那条通知整段粘贴进来',
+              labelText: '示例通知原文（正文）',
+              hintText: '只放通知正文；标题单独显示在下面，不参与解析',
               border: OutlineInputBorder(),
               alignLabelWithHint: true,
             ),
@@ -1003,6 +1008,31 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               setState(() {});
             },
           ),
+          if (!_ignore && _titleCtrl.text.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.title, size: 14, color: Colors.grey.shade600),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '通知标题：${_titleCtrl.text.trim()}',
+                    style:
+                        TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 18, top: 2),
+              child: Text(
+                '标题不参与字段解析，也不会放进示例原文；'
+                '它只在切到「忽略」时作为「标题关键词」的来源。',
+                style: TextStyle(fontSize: 10, color: Colors.grey, height: 1.3),
+              ),
+            ),
+          ],
           if (_ignore) ...[
             const SizedBox(height: 10),
             TextField(

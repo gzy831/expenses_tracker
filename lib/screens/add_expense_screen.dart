@@ -657,8 +657,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   }
 
   Future<void> _createTemplateFromNote() async {
-    final e = widget.expense;
-    final sample = (e?.rawText ?? '').trim();
+    final e = widget.expense!;
+    final sampleTitle = e.notifyTitle;
+    final sample = e.notifyBody;
     if (sample.isEmpty) {
       _toast('这条记录没有原始通知文本');
       return;
@@ -667,7 +668,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     final selected = (await SettingsStore.getSupportedPackages()).toSet();
     final list = apps.where((a) => selected.contains(a['package'])).toList();
     if (!mounted) return;
-    final pkg = (e?.sourcePkg ?? '').trim();
+    final pkg = (e.sourcePkg ?? '').trim();
     // One recording template per app: edit the existing one so a new merchant
     // is added to its list instead of wiping what was taught before.
     final pair = await ParseTemplateStore.pairFor(pkg);
@@ -680,6 +681,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
           existing: existing,
           existingIgnore: existingIgnore,
           initialSample: sample,
+          initialTitle: sampleTitle,
           initialPackage: pkg,
         ),
       ),

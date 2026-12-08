@@ -91,6 +91,37 @@ class Expense {
     return merchant.trim();
   }
 
+  /// The notification headline, which the listener keeps at the front of
+  /// [note] as `标题 · 正文`. Empty for hand-typed records, and for records
+  /// whose note was rewritten without the separator.
+  String get notifyTitle {
+    final raw = (rawText ?? '').trim();
+    if (raw.isEmpty) return '';
+    final cut = note.indexOf(' · ');
+    if (cut > 0) {
+      final title = note.substring(0, cut).trim();
+      if (title.isNotEmpty && raw.startsWith(title)) return title;
+    }
+    final body = note.trim();
+    if (body.isNotEmpty && raw != body && raw.endsWith(body)) {
+      return raw.substring(0, raw.length - body.length).trim();
+    }
+    return '';
+  }
+
+  /// The notification body without the headline — exactly what the template
+  /// editor's 示例通知原文 must show, so opening it from a record and from the
+  /// scan page produce the same text.
+  String get notifyBody {
+    final raw = (rawText ?? '').trim();
+    if (raw.isEmpty) return '';
+    final title = notifyTitle;
+    if (title.isNotEmpty && raw.startsWith(title)) {
+      return raw.substring(title.length).trimLeft();
+    }
+    return raw;
+  }
+
   int? id;
   double amount; // always in RM (or base currency) for aggregation
   String merchant;
