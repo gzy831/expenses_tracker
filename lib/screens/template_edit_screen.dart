@@ -81,6 +81,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   Map<int, TextSpanRange> _bakSpans = {};
   int _bakMode = 2;
 
+  /// Whether this app's notifications carry a place at all. Off = the record
+  /// keeps no address and the parser does not look one up.
+  bool _usePlace = true;
+
   List<ShopEntry> _shops = [];
   List<PaymentRule> _accounts = [];
   List<PaymentAccount> _allAccounts = [];
@@ -135,12 +139,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _shopFromCtrl = TextEditingController(text: e?.shopFrom ?? '');
     _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? '');
     _paymentFromCtrl = TextEditingController(text: e?.paymentFrom ?? '');
-    _variants = List.of(e?.variants ?? const <StructureVariant>[]);
+    _variants = _dedupeVariants(e?.variants ?? const <StructureVariant>[]);
     _variantLabelCtrl = TextEditingController();
     _pkg = e?.package ?? widget.initialPackage ?? '';
     _ignore = e?.ignore ?? widget.initialIgnore;
-    _shops = List.of(e?.shops ?? const <ShopEntry>[]);
-    _accounts = List.of(e?.paymentRules ?? const <PaymentRule>[]);
+    _usePlace = e?.usePlace ?? true;
+    _shops = _dedupeShops(e?.shops ?? const <ShopEntry>[]);
+    _accounts = _dedupeAccounts(e?.paymentRules ?? const <PaymentRule>[]);
     _amountFrom = (e?.amountFrom ?? 'firstNumber');
     _currencyFrom = (e?.currencyFrom ?? 'marker');
     _structureLocked =
@@ -188,8 +193,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final t = ignore ? _ignTpl : _recTpl;
     _ignoreBodyCtrl.text = (t?.ignoreBodyKeywords ?? const []).join(', ');
     _ignoreTitleCtrl.text = (t?.ignoreTitleKeywords ?? const []).join(', ');
-    _shops = List.of(t?.shops ?? const <ShopEntry>[]);
-    _accounts = List.of(t?.paymentRules ?? const <PaymentRule>[]);
+    _usePlace = t?.usePlace ?? true;
+    _shops = _dedupeShops(t?.shops ?? const <ShopEntry>[]);
+    _accounts = _dedupeAccounts(t?.paymentRules ?? const <PaymentRule>[]);
     _shopFromCtrl.text = t?.shopFrom ?? '';
     _placeFromCtrl.text = t?.placeFrom ?? '';
     _paymentFromCtrl.text = t?.paymentFrom ?? '';
@@ -298,6 +304,57 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     return false;
   }
 
+  // ---- De-duplication ---------------------------------------------------
+  //
+  // A list that silently grows a second copy of the same row is worse than a
+  // list that refuses the add: the parser then has two identical rules and the
+  // user cannot tell which one is live. Every list is normalised on load and
+  // again on save, so old duplicates heal as well.
+
+  static String _variantKey(StructureVariant v) => [
+        v.shopFrom.trim().toLowerCase(),
+        v.placeFrom.trim().toLowerCase(),
+        v.paymentFrom.trim().toLowerCase(),
+        v.amountFrom.trim().toLowerCase(),
+        v.currencyFrom.trim().toLowerCase(),
+        v.sampleText.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase(),
+      ].join('|');
+
+  static List<StructureVariant> _dedupeVariants(
+      Iterable<StructureVariant> list) {
+    final seen = <String>{};
+    final out = <StructureVariant>[];
+    for (final v in list) {
+      if (seen.add(_variantKey(v))) out.add(v);
+    }
+    return out;
+  }
+
+  static List<ShopEntry> _dedupeShops(Iterable<ShopEntry> list) {
+    final seen = <String>{};
+    final out = <ShopEntry>[];
+    for (final s in list) {
+      final k = s.normalizedKey;
+      if (k.isEmpty || seen.add(k)) out.add(s);
+    }
+    return out;
+  }
+
+  static List<PaymentRule> _dedupeAccounts(Iterable<PaymentRule> list) {
+    final seen = <String>{};
+    final out = <PaymentRule>[];
+    for (final a in list) {
+      final k = a.trigger.trim().toLowerCase();
+      if (k.isEmpty || seen.add(k)) out.add(a);
+    }
+    return out;
+  }
+
+  /// True when [v] duplicates a layout already in the list (other than the one
+  /// being edited).
+  bool _variantExists(StructureVariant v) => _variants.any((e) =>
+      e.id != v.id && _variantKey(e) == _variantKey(v));
+
   /// The single word right before [start] — the "left side" of the two words
   /// that clamp a value. Only one token, so "with your" never turns into
   /// "PETALING JAYA with your" and pushes the anchor to the wrong place.
@@ -370,7 +427,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         _shopFromCtrl.text = end == 'currency' ? 'amountBefore' : 'between:|$end';
       }
     }
-    if (place != null) {
+    if (place != null && _usePlace) {
       final end = _endFor(place.end);
       // "…MALL - 1 UTAMA": the separator right before the branch is the
       // start marker, so the place stops at the tapped words instead of
@@ -852,6 +909,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               (editing == null || s.normalizedKey != editing.normalizedKey))
           .toList()
         ..add(result);
+      _shops = _dedupeShops(_shops);
     });
   }
 
@@ -946,6 +1004,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               (editing == null || a.trigger != editing.trigger))
           .toList()
         ..add(result);
+      _accounts = _dedupeAccounts(_accounts);
     });
   }
 
@@ -986,14 +1045,15 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         currency: '',
         ignore: _ignore,
         generic: !_ignore,
-        shops: _ignore ? const [] : _shops,
-        paymentRules: _ignore ? const [] : _accounts,
+        shops: _ignore ? const [] : _dedupeShops(_shops),
+        paymentRules: _ignore ? const [] : _dedupeAccounts(_accounts),
         shopFrom: _shopFromCtrl.text.trim(),
-        placeFrom: _placeFromCtrl.text.trim(),
+        placeFrom: _usePlace ? _placeFromCtrl.text.trim() : '',
+        usePlace: _ignore ? true : _usePlace,
         paymentFrom: _paymentFromCtrl.text.trim(),
         amountFrom: _amountFrom,
         currencyFrom: _currencyFrom,
-        variants: _ignore ? const [] : _variants,
+        variants: _ignore ? const [] : _dedupeVariants(_variants),
         ignoreBodyKeywords: _splitCsv(_ignoreBodyCtrl.text),
         ignoreTitleKeywords: _splitCsv(_ignoreTitleCtrl.text),
       ),
@@ -1144,6 +1204,26 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     );
   }
 
+  /// Drops what was selected for [mode] and the rule that came from it.
+  /// Tapping the × on a chip is the fast path: no re-tapping every word.
+  void _clearField(int mode) {
+    setState(() {
+      _spans.remove(mode);
+      switch (mode) {
+        case 0:
+          _amountFrom = 'firstNumber';
+        case 1:
+          _currencyFrom = 'marker';
+        case 2:
+          _shopFromCtrl.text = '';
+        case 3:
+          _placeFromCtrl.text = '';
+        case 4:
+          _paymentFromCtrl.text = '';
+      }
+    });
+  }
+
   Widget _modeChips() {
     Widget chip(int mode, String label, Color color, IconData icon) {
       final on = _mode == mode;
@@ -1160,6 +1240,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         selected: on,
         selectedColor: color,
         onSelected: (_) => setState(() => _mode = mode),
+        // A selection can be undone without hunting the word in the text: the
+        // × sits on the chip that shows it.
+        onDeleted: picked.isEmpty ? null : () => _clearField(mode),
+        deleteIcon: const Icon(Icons.close, size: 14),
+        deleteButtonTooltipMessage: '删除$label的选择',
       );
     }
 
@@ -1170,7 +1255,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         chip(0, '金额', Colors.green, Icons.payments),
         chip(1, '货币', Colors.blueGrey, Icons.currency_exchange),
         chip(2, '店名', Colors.orange, Icons.storefront),
-        chip(3, '地点', Colors.teal, Icons.place),
+        if (_usePlace) chip(3, '地点', Colors.teal, Icons.place),
         chip(4, '付款方式', Colors.purple, Icons.credit_card),
       ],
     );
@@ -1429,6 +1514,24 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   ),
               ],
             ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              value: _usePlace,
+              onChanged: (v) => setState(() {
+                _usePlace = v;
+                _spans.remove(3);
+                if (!v) _placeFromCtrl.text = '';
+                _mode = v ? _mode : 2;
+              }),
+              title: const Text('记录地址', style: TextStyle(fontSize: 12)),
+              subtitle: Text(
+                _usePlace
+                    ? '通知里没有分支名就留空，不会去网上乱找'
+                    : '这个 App 的记录一律不填地址，解析也不取地点',
+                style: const TextStyle(fontSize: 10, height: 1.3),
+              ),
+            ),
             if (_structureLocked)
               const Text(
                 '同一个 App 的同类通知直接套用这份结构；下面只需要补店名和付款账户。',
@@ -1465,8 +1568,15 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               _specField('店名从哪取', _shopFromCtrl,
                   hint: '留空 = 不取；点原文的店名后自动填好；也可手写 between:to|.'),
               const SizedBox(height: 8),
-              _specField('地点从哪取', _placeFromCtrl,
-                  hint: '留空 = 不取；点分支名后自动填；dash = 店名里「-」后面'),
+              if (_usePlace)
+                _specField('地点从哪取', _placeFromCtrl,
+                    hint: '留空 = 不取；点分支名后自动填；dash = 店名里「-」后面')
+              else
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Text('地点：不记录（上面的开关关着）',
+                      style: TextStyle(fontSize: 11, color: Colors.grey)),
+                ),
               const SizedBox(height: 8),
               _specField('付款方式从哪取', _paymentFromCtrl,
                   hint: '留空 = 不取（用付款账户匹配）；点卡名后自动填 between:into|.'),
@@ -1652,7 +1762,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _spans.clear();
     _spanForAmountAndCurrency(v, p?.currency ?? '');
     _spanForValue(2, p?.shop);
-    _spanForValue(3, p?.address);
+    if (_usePlace) _spanForValue(3, p?.address);
     _spanForValue(4, p?.paymentMethod);
   }
 
@@ -1768,12 +1878,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       amountFrom: _amountFrom,
       currencyFrom: _currencyFrom,
     );
+    if (_variantExists(saved)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('这种结构（同样的取法）已经在清单里了，没有重复添加')));
+      return;
+    }
     setState(() {
       final idx = _variants.indexWhere((e) => e.id == saved.id);
       if (idx >= 0) {
         _variants[idx] = saved;
       } else {
-        _variants = [..._variants, saved];
+        _variants = _dedupeVariants([..._variants, saved]);
       }
       _sampleCtrl.text = _bakSample;
       _shopFromCtrl.text = _bakShopFrom;

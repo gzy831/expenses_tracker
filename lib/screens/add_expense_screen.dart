@@ -56,6 +56,10 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
   late DateTime _date;
   late TimeOfDay _time;
   bool _locating = false;
+
+  /// Whether this record keeps an address. Off = the place fields are hidden
+  /// and the record saves no location, for payments that have no branch.
+  bool _placeEnabled = true;
   final bool _searchingPlace = false;
 
   /// Runtime catalog (built-in + user additions).
@@ -114,6 +118,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _paymentMethod = (e?.paymentMethod ?? '').trim();
     _locationLat = e?.locationLat;
     _locationLng = e?.locationLng;
+    _placeEnabled = true;
     _participants = List.of(e?.participants ?? const []);
     _payerParticipates = e?.payerParticipates ?? true;
     _splits = (e?.splits ?? const []).map((g) => g.copy()).toList();
@@ -783,9 +788,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       e.kind = _kind;
       e.counterparty = _counterpartyCtrl.text.trim();
       e.paymentMethod = _paymentMethod;
-      e.location = _showPlaceSections ? _locationText : '';
-      e.locationLat = _showPlaceSections ? _locationLat : null;
-      e.locationLng = _showPlaceSections ? _locationLng : null;
+      e.location = _showPlaceSections && _placeEnabled ? _locationText : '';
+      e.locationLat = _showPlaceSections && _placeEnabled ? _locationLat : null;
+      e.locationLng = _showPlaceSections && _placeEnabled ? _locationLng : null;
       e.payer = _payerCtrl.text.trim();
       e.participants = participantsToStore;
       e.payerParticipates = payerParticipatesToStore;
@@ -811,9 +816,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         kind: _kind,
         counterparty: _counterpartyCtrl.text.trim(),
         paymentMethod: _paymentMethod,
-        location: _showPlaceSections ? _locationText : '',
-        locationLat: _showPlaceSections ? _locationLat : null,
-        locationLng: _showPlaceSections ? _locationLng : null,
+        location: _showPlaceSections && _placeEnabled ? _locationText : '',
+        locationLat: _showPlaceSections && _placeEnabled ? _locationLat : null,
+        locationLng: _showPlaceSections && _placeEnabled ? _locationLng : null,
         payer: _effectivePayer,
         participants: participantsToStore,
         payerParticipates: payerParticipatesToStore,
@@ -1058,22 +1063,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
             ),
             ],
             const SizedBox(height: 16),
-            if (_isExpenseKind && _payerName != '我')
-              // Somebody else fronted the money: nothing left this user's
-              // account, so there is no account to pick.
-              InputDecorator(
-                decoration: const InputDecoration(
-                  labelText: '付款方式',
-                  prefixIcon: Icon(Icons.payment),
-                  border: OutlineInputBorder(),
-                ),
-                child: Text(
-                  '$_payerName 付款，不经过我的账户，不用填付款方式',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-              )
-            else
-              DropdownButtonFormField<String>(
+            DropdownButtonFormField<String>(
                 initialValue: _paymentOptions.contains(_paymentMethod)
                     ? _paymentMethod
                     : null,
@@ -1095,8 +1085,37 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                     .toList(),
                 onChanged: (v) => setState(() => _paymentMethod = v ?? ''),
               ),
+            if (_isExpenseKind && _payerName != '我')
+              Padding(
+                padding: const EdgeInsets.only(top: 4, left: 4),
+                child: Text(
+                  '$_payerName 付款：这张卡只作记录，不会从我的账户扣钱',
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ),
             const SizedBox(height: 16),
-            if (_showPlaceSections)
+            if (_showPlaceSections) ...[
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.place, size: 18),
+                value: _placeEnabled,
+                onChanged: (v) => setState(() {
+                  _placeEnabled = v;
+                  if (!v) {
+                    _locationCtrl.clear();
+                    _locationLat = null;
+                    _locationLng = null;
+                  }
+                }),
+                title: const Text('记录地址', style: TextStyle(fontSize: 13)),
+                subtitle: Text(
+                  _placeEnabled ? '可以手填或点定位获取' : '这条记录不存地址',
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ],
+            if (_showPlaceSections && _placeEnabled)
               Row(
                 children: [
                   Expanded(

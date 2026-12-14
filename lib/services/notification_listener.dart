@@ -197,7 +197,7 @@ class NotificationListenerBridge {
         var address = parsed.address;
         double? lat = parsed.lat;
         double? lng = parsed.lng;
-        if (address.isEmpty && parsed.shop.isNotEmpty) {
+        if (parsed.placeAllowed && address.isEmpty && parsed.shop.isNotEmpty) {
           final saved = await PlaceStore.forShop(parsed.shop);
           if (saved.length == 1) {
             address = saved.first.address;

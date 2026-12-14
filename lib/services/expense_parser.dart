@@ -21,6 +21,11 @@ class ParsedExpense {
   final double? lat;
   final double? lng;
 
+  /// False when the matching template says "this app's notifications carry no
+  /// place": the importer then leaves the address empty instead of looking the
+  /// shop up and inventing one.
+  final bool placeAllowed;
+
   const ParsedExpense({
     this.amount,
     required this.merchant,
@@ -32,6 +37,7 @@ class ParsedExpense {
     this.address = '',
     this.lat,
     this.lng,
+    this.placeAllowed = true,
   });
 }
 
@@ -615,9 +621,10 @@ class ExpenseParser {
         // online sources, and only a confident nearby hit is accepted.
         final savedHere = await PlaceStore.forShop(base.shop.trim());
         final locallyMatched = hit != null || savedHere.isNotEmpty;
-        final wantsPlace = tpl.placeRules.isNotEmpty ||
-            tpl.placeQuery.trim().isNotEmpty ||
-            tpl.generic;
+        final wantsPlace = tpl.usePlace &&
+            (tpl.placeRules.isNotEmpty ||
+                tpl.placeQuery.trim().isNotEmpty ||
+                tpl.generic);
         if (!quick &&
             !locallyMatched &&
             wantsPlace &&
@@ -705,6 +712,8 @@ class ExpenseParser {
       }
     }
 
+    if (tpl != null && !tpl.usePlace) base = _withoutPlace(base);
+
     // A template that pins a category wins over the knowledge base.
     if (base.category.isNotEmpty && base.category != '其他') {
       return base;
@@ -716,6 +725,7 @@ class ExpenseParser {
     final mc = quick
         ? MerchantCategory.empty
         : await MerchantClassifier.classifyFull(base.merchant, hint);
+    if (tpl != null && !tpl.usePlace) base = _withoutPlace(base);
     return ParsedExpense(
       amount: base.amount,
       merchant: base.merchant,
@@ -727,8 +737,23 @@ class ExpenseParser {
       address: base.address,
       lat: base.lat,
       lng: base.lng,
+      placeAllowed: base.placeAllowed,
     );
   }
+
+  /// Drops the address (and its coordinates) for a template that says this
+  /// app's notifications carry no place.
+  static ParsedExpense _withoutPlace(ParsedExpense p) => ParsedExpense(
+        amount: p.amount,
+        merchant: p.merchant,
+        category: p.category,
+        subCategory: p.subCategory,
+        paymentMethod: p.paymentMethod,
+        currency: p.currency,
+        shop: p.shop,
+        address: '',
+        placeAllowed: false,
+      );
 
   /// Applies a user template. Empty fields fall back to the generic parser.
   static ParsedExpense _parseWithTemplate(
@@ -738,6 +763,15 @@ class ExpenseParser {
   ) {
     final combined = '$title $text';
 
+    // The words the user tapped are the rule. They used to be consulted only
+    // for generic templates, so an annotated template stored its shop / place /
+    // card positions but the record was filled from the app-wide guesswork —
+    // the card showed up empty even though the template said "Travel Pass".
+    final hasAnchors = t.shopFrom.trim().isNotEmpty ||
+        t.placeFrom.trim().isNotEmpty ||
+        t.paymentFrom.trim().isNotEmpty;
+    final st = hasAnchors ? structureWithVariants(t, title, text) : null;
+
     double? amount;
     if (t.amountPattern.trim().isNotEmpty) {
       final m = _firstMatch(t.amountPattern, combined);
@@ -745,7 +779,7 @@ class ExpenseParser {
         amount = _toDouble(_groupOrWhole(m));
       }
     }
-    amount ??= _extractAmount(combined);
+    amount ??= st?.amount ?? _extractAmount(combined);
 
     String merchant = '';
     if (t.merchantPattern.trim().isNotEmpty) {
@@ -758,16 +792,22 @@ class ExpenseParser {
     if (t.shopRules.isNotEmpty) {
       shop = ShopRuleEngine.resolve(t.shopRules, combined);
     }
+    // A hand-written / generated regex is the most explicit instruction, so it
+    // wins over the positional layout; the layout fills in when it yields
+    // nothing.
     if (shop.isEmpty && t.shopPattern.trim().isNotEmpty) {
       final m = _firstMatch(t.shopPattern, combined);
       if (m != null) shop = _cleanMerchant(_groupOrWhole(m));
     }
+    if (shop.isEmpty) shop = st?.shop.trim() ?? '';
     if (shop.isEmpty && !t.ignore) shop = merchant;
     if (shop.isNotEmpty) merchant = shop;
 
     final method = t.paymentMethod.trim().isNotEmpty
         ? t.paymentMethod.trim()
-        : paymentMethodFrom('', combined);
+        : (st?.paymentMethod.trim().isNotEmpty ?? false
+            ? st!.paymentMethod.trim()
+            : paymentMethodFrom('', combined));
 
     final currency = t.currency.trim().isNotEmpty
         ? t.currency.trim()
@@ -786,11 +826,16 @@ class ExpenseParser {
     // the hint must stay searchable.
     final alias = t.placeName.trim();
     final pinned = fixedPlace.isNotEmpty || t.placeLat != null;
-    final resolvedAddress = (alias.isNotEmpty && pinned)
-        ? alias
-        : (fixedPlace.isNotEmpty
-            ? fixedPlace
-            : (placeHint.isNotEmpty ? placeHint : fixedQuery));
+    final tappedPlace = st?.address.trim() ?? '';
+    final resolvedAddress = !t.usePlace
+        ? ''
+        : (alias.isNotEmpty && pinned)
+            ? alias
+            : (fixedPlace.isNotEmpty
+                ? fixedPlace
+                : (tappedPlace.isNotEmpty
+                    ? tappedPlace
+                    : (placeHint.isNotEmpty ? placeHint : fixedQuery)));
 
     return ParsedExpense(
       amount: amount,
@@ -801,8 +846,9 @@ class ExpenseParser {
       currency: currency,
       shop: shop,
       address: resolvedAddress,
-      lat: t.placeLat,
-      lng: t.placeLng,
+      lat: t.usePlace ? t.placeLat : null,
+      lng: t.usePlace ? t.placeLng : null,
+      placeAllowed: t.usePlace,
     );
   }
 

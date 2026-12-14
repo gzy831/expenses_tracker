@@ -345,6 +345,11 @@ class ParseTemplate {
   /// notification.
   final List<StructureVariant> variants;
 
+  /// Whether this app's notifications carry a place worth keeping. When false
+  /// the record never gets an address (and no online lookup is attempted), so
+  /// a payment notification without a branch does not invent one.
+  final bool usePlace;
+
   final double? placeLat;
   final double? placeLng;
 
@@ -382,6 +387,7 @@ class ParseTemplate {
     this.amountFrom = 'firstNumber',
     this.currencyFrom = 'marker',
     this.variants = const [],
+    this.usePlace = true,
     this.placeLat,
     this.placeLng,
   });
@@ -513,6 +519,7 @@ class ParseTemplate {
     String? amountFrom,
     String? currencyFrom,
     List<StructureVariant>? variants,
+    bool? usePlace,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -552,6 +559,7 @@ class ParseTemplate {
         amountFrom: amountFrom ?? this.amountFrom,
         currencyFrom: currencyFrom ?? this.currencyFrom,
         variants: variants ?? this.variants,
+        usePlace: usePlace ?? this.usePlace,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -590,6 +598,7 @@ class ParseTemplate {
         'amountFrom': amountFrom,
         'currencyFrom': currencyFrom,
         'variants': variants.map((e) => e.toJson()).toList(),
+        'usePlace': usePlace,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -649,6 +658,7 @@ class ParseTemplate {
             .whereType<Map>()
             .map((e) => StructureVariant.fromJson(e.cast<String, dynamic>()))
             .toList(),
+        usePlace: j['usePlace'] != false,
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
@@ -761,9 +771,78 @@ class ParseTemplateStore {
     return true;
   }
 
+  /// De-duplicates the per-template lists before they reach storage: two
+  /// identical rows are indistinguishable in the editor and make the parser
+  /// apply the same rule twice. Editing logic flattens them here too, so a
+  /// duplicate that already sat on disk is repaired on the next save.
+  static ParseTemplate _normalized(ParseTemplate t) {
+    final shops = <ShopEntry>[];
+    final shopKeys = <String>{};
+    for (final s in t.shops) {
+      if (shopKeys.add(s.normalizedKey)) shops.add(s);
+    }
+    final rules = <PaymentRule>[];
+    final ruleKeys = <String>{};
+    for (final r in t.paymentRules) {
+      if (ruleKeys.add(r.trigger.trim().toLowerCase())) rules.add(r);
+    }
+    final variants = <StructureVariant>[];
+    final variantKeys = <String>{};
+    for (final v in t.variants) {
+      final key = [
+        v.shopFrom.trim().toLowerCase(),
+        v.placeFrom.trim().toLowerCase(),
+        v.paymentFrom.trim().toLowerCase(),
+        v.amountFrom.trim().toLowerCase(),
+        v.currencyFrom.trim().toLowerCase(),
+        v.sampleText.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase(),
+      ].join('|');
+      if (variantKeys.add(key)) variants.add(v);
+    }
+    return ParseTemplate(
+      id: t.id,
+      label: t.label,
+      package: t.package,
+      sampleText: t.sampleText,
+      sampleTitle: t.sampleTitle,
+      amountSpan: t.amountSpan,
+      currencySpan: t.currencySpan,
+      merchantSpan: t.merchantSpan,
+      amountPattern: t.amountPattern,
+      merchantPattern: t.merchantPattern,
+      paymentMethod: t.paymentMethod,
+      category: t.category,
+      subCategory: t.subCategory,
+      currency: t.currency,
+      ignore: t.ignore,
+      shopPattern: t.shopPattern,
+      shopRules: t.shopRules,
+      placeRules: t.placeRules,
+      paymentRules: rules,
+      ignoreBodyKeywords: t.ignoreBodyKeywords,
+      ignoreTitleKeywords: t.ignoreTitleKeywords,
+      placeQuery: t.placeQuery,
+      placeAddress: t.placeAddress,
+      placeName: t.placeName,
+      shopName: t.shopName,
+      generic: t.generic,
+      shops: shops,
+      shopFrom: t.shopFrom,
+      placeFrom: t.placeFrom,
+      paymentFrom: t.paymentFrom,
+      amountFrom: t.amountFrom,
+      currencyFrom: t.currencyFrom,
+      variants: variants,
+      usePlace: t.usePlace,
+      placeLat: t.placeLat,
+      placeLng: t.placeLng,
+    );
+  }
+
   static Future<void> saveAll(List<ParseTemplate> list) async {
     final sp = await SharedPreferences.getInstance();
-    await sp.setString(_key, jsonEncode(list.map((e) => e.toJson()).toList()));
+    await sp.setString(
+        _key, jsonEncode(list.map((e) => _normalized(e).toJson()).toList()));
   }
 
   static bool _appliesTo(ParseTemplate t, String title, String text) {
