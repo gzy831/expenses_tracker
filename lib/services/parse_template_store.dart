@@ -64,6 +64,11 @@ class ShopEntry {
   final String category;
   final String subCategory;
 
+  /// Whether records for this shop keep an address. False = the shop has no
+  /// branch worth recording (an online purchase, a subscription), so applying
+  /// this template leaves the address empty instead of reusing an old one.
+  final bool usePlace;
+
   /// Coordinates of the place picked from search, so a record can carry the
   /// real location without searching again on every notification.
   final double? lat;
@@ -84,6 +89,7 @@ class ShopEntry {
     this.subCategory = '',
     this.lat,
     this.lng,
+    this.usePlace = true,
   });
 
   /// Same entry with a few fields replaced (used when editing a row).
@@ -95,15 +101,18 @@ class ShopEntry {
     String? subCategory,
     double? lat,
     double? lng,
+    bool? usePlace,
+    bool clearPlace = false,
   }) =>
       ShopEntry(
         match: match ?? this.match,
         name: name ?? this.name,
-        address: address ?? this.address,
+        address: clearPlace ? '' : (address ?? this.address),
         category: category ?? this.category,
         subCategory: subCategory ?? this.subCategory,
-        lat: lat ?? this.lat,
-        lng: lng ?? this.lng,
+        lat: clearPlace ? null : (lat ?? this.lat),
+        lng: clearPlace ? null : (lng ?? this.lng),
+        usePlace: usePlace ?? this.usePlace,
       );
 
   /// Comparison key: a match with different spacing or a different dash must
@@ -129,6 +138,7 @@ class ShopEntry {
         'subCategory': subCategory,
         if (lat != null) 'lat': lat,
         if (lng != null) 'lng': lng,
+        'usePlace': usePlace,
       };
 
   static ShopEntry? fromJson(dynamic j) {
@@ -143,6 +153,7 @@ class ShopEntry {
       subCategory: (j['subCategory'] ?? '').toString(),
       lat: (j['lat'] as num?)?.toDouble(),
       lng: (j['lng'] as num?)?.toDouble(),
+      usePlace: j['usePlace'] != false,
     );
   }
 }

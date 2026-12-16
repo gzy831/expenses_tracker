@@ -158,6 +158,12 @@ class Expense {
   /// Account-to-account transfer (kind = move): the account money landed in.
   String toAccount;
 
+  /// Whether this record keeps an address at all. False = the form's
+  /// 「记录地址」switch was off (a payment with no branch, or a template / shop
+  /// entry that says this app carries no place). Kept on the row so re-opening
+  /// the editor shows the same state instead of silently switching it back on.
+  bool placeEnabled;
+
   /// Settlement scope as JSON (kind = settle): a bill month and/or the exact
   /// expense + participant shares this settlement is meant to clear. Empty
   /// means "oldest debt first".
@@ -191,6 +197,7 @@ class Expense {
     this.fromAccount = '',
     this.toAccount = '',
     this.settleScope = '',
+    this.placeEnabled = true,
   });
 
   factory Expense.fromMap(Map<String, Object?> m) {
@@ -225,6 +232,7 @@ class Expense {
       fromAccount: (m['from_account'] as String?) ?? '',
       toAccount: (m['to_account'] as String?) ?? '',
       settleScope: (m['settle_scope'] as String?) ?? '',
+      placeEnabled: _decodeBool(m['place_enabled'], true),
     );
   }
 
@@ -256,6 +264,7 @@ class Expense {
         'from_account': fromAccount,
         'to_account': toAccount,
         'settle_scope': settleScope,
+        'place_enabled': placeEnabled,
       };
 
   static bool _decodeBool(Object? raw, bool fallback) {

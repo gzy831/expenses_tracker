@@ -228,6 +228,7 @@ class NotificationListenerBridge {
           // show "£10.00 @ 5.95 → RM 59.50".
           currencyAmount: currencyAmount,
           fxRate: fxRate,
+          placeEnabled: parsed.placeAllowed,
         );
         await _insertIfNew(db, expense);
         onNew?.call();

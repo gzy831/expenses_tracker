@@ -608,6 +608,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         var subs = prefSubs;
         double? lat = editing?.lat;
         double? lng = editing?.lng;
+        var shopPlace = editing?.usePlace ?? true;
         int? pickedIndex;
         var autoStarted = false;
 
@@ -741,11 +742,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                                   onTap: () => setLocal(() {
                                     pickedIndex = i;
                                     name.text = found[i].name;
-                                    address.text = found[i].address.isNotEmpty
-                                        ? found[i].address
-                                        : found[i].name;
-                                    lat = found[i].lat;
-                                    lng = found[i].lng;
+                                    // A shop marked "no address" ignores what
+                                    // the search returned, otherwise the switch
+                                    // would be contradicted by the saved row.
+                                    if (shopPlace) {
+                                      address.text =
+                                          found[i].address.isNotEmpty
+                                              ? found[i].address
+                                              : found[i].name;
+                                      lat = found[i].lat;
+                                      lng = found[i].lng;
+                                    }
                                   }),
                                 ),
                             ],
@@ -769,15 +776,39 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                         isDense: true,
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: address,
-                      decoration: const InputDecoration(
-                        labelText: '地址（选结果自动填，可手改）',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: shopPlace,
+                      onChanged: (v) => setLocal(() {
+                        shopPlace = v;
+                        if (!v) {
+                          address.clear();
+                          lat = null;
+                          lng = null;
+                        }
+                      }),
+                      title: const Text('记录地址',
+                          style: TextStyle(fontSize: 13)),
+                      subtitle: Text(
+                        shopPlace
+                            ? '这家店的记录会带地址（可在上面搜索或手填）'
+                            : '这家店不记录地址：套用模板时地址直接留空',
+                        style: const TextStyle(fontSize: 10, height: 1.3),
                       ),
                     ),
+                    if (shopPlace) ...[
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: address,
+                        decoration: const InputDecoration(
+                          labelText: '地址（选结果自动填，可手改）',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
                       initialValue: cats.contains(cat) ? cat : null,
@@ -888,6 +919,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                       subCategory: sub.text.trim(),
                       lat: lat,
                       lng: lng,
+                      usePlace: shopPlace,
                     ),
                   );
                 },
@@ -1662,7 +1694,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               subtitle: Text(
                 [
                   '匹配「${s.match}」',
-                  if (s.address.isNotEmpty) s.address,
+                  if (!s.usePlace) '不记录地址',
+                  if (s.usePlace && s.address.isNotEmpty) s.address,
                   if (s.category.isNotEmpty) s.category,
                   if (s.subCategory.isNotEmpty) s.subCategory,
                 ].join(' · '),
@@ -1673,6 +1706,18 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  // One tap on the row is enough: a shop either carries a
+                  // branch address or it does not.
+                  Switch(
+                    value: s.usePlace,
+                    onChanged: (v) => setState(() {
+                      final i = _shops.indexWhere((e) => e.match == s.match);
+                      if (i < 0) return;
+                      _shops = [..._shops]
+                        ..[i] =
+                            _shops[i].copyWith(usePlace: v, clearPlace: !v);
+                    }),
+                  ),
                   IconButton(
                     icon: const Icon(Icons.edit_outlined, size: 18),
                     tooltip: '编辑',

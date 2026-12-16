@@ -111,4 +111,50 @@ void main() {
     expect(saved!.usePlace, isFalse);
     expect(saved!.placeFrom, isEmpty);
   });
+
+  testWidgets('a shop entry can turn its address off straight from the row',
+      (tester) async {
+    final tpl = _tpl.copyWith(shops: const [
+      ShopEntry(
+        match: 'TRAVEL PASS',
+        name: 'My50 Pass',
+        address: 'KL Sentral',
+        lat: 3.13,
+        lng: 101.68,
+      ),
+    ]);
+    await _pump(tester, tpl);
+
+    final row = find.ancestor(
+      of: find.text('My50 Pass'),
+      matching: find.byType(ListTile),
+    );
+    await tester.scrollUntilVisible(
+      find.textContaining('匹配「TRAVEL PASS」'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('KL Sentral'), findsOneWidget);
+
+    final sw = tester.widget<Switch>(find.descendant(
+      of: find.ancestor(
+          of: find.textContaining('匹配「TRAVEL PASS」'),
+          matching: find.byType(ListTile)),
+      matching: find.byType(Switch),
+    ));
+    expect(sw.value, isTrue);
+
+    await tester.tap(find.descendant(
+      of: find.ancestor(
+          of: find.textContaining('匹配「TRAVEL PASS」'),
+          matching: find.byType(ListTile)),
+      matching: find.byType(Switch),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('不记录地址'), findsOneWidget);
+    expect(find.textContaining('KL Sentral'), findsNothing);
+    expect(row, findsOneWidget);
+  });
 }

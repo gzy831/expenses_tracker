@@ -6,7 +6,7 @@ class DatabaseHelper {
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
 
-  static const int _version = 7;
+  static const int _version = 8;
 
   Database? _db;
 
@@ -51,7 +51,8 @@ class DatabaseHelper {
             counterparty TEXT NOT NULL DEFAULT '',
             from_account TEXT NOT NULL DEFAULT '',
             to_account TEXT NOT NULL DEFAULT '',
-            settle_scope TEXT NOT NULL DEFAULT ''
+            settle_scope TEXT NOT NULL DEFAULT '',
+            place_enabled INTEGER NOT NULL DEFAULT 1
           )
         ''');
         await db.execute(
@@ -117,6 +118,12 @@ class DatabaseHelper {
               "ALTER TABLE expenses ADD COLUMN to_account TEXT NOT NULL DEFAULT ''");
           await db.execute(
               "ALTER TABLE expenses ADD COLUMN settle_scope TEXT NOT NULL DEFAULT ''");
+        }
+        if (oldVersion < 8) {
+          // 「记录地址」开关. Old rows never had the choice, so they keep the
+          // address they already hold.
+          await db.execute(
+              'ALTER TABLE expenses ADD COLUMN place_enabled INTEGER NOT NULL DEFAULT 1');
         }
       },
     );

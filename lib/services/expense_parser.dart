@@ -516,7 +516,9 @@ class ExpenseParser {
     bool quick = false,
   }) async {
     ParsedExpense? base;
+    var placeAllowed = true;
     final tpl = await ParseTemplateStore.findForNotification(pkg, title, text);
+    if (tpl != null) placeAllowed = tpl.usePlace;
     if (tpl == null) {
       // No rule for this app yet: reuse the structure of a template whose
       // anchors all appear here (merchant and card lists stay with their own
@@ -558,6 +560,10 @@ class ExpenseParser {
                 hit = sh;
               }
             }
+            // The shop entry owns the address decision for this shop: a
+            // subscription or online purchase says "no branch", and applying
+            // the template must then leave the address empty.
+            if (hit != null && !hit.usePlace) placeAllowed = false;
             base = ParsedExpense(
               amount: st.amount,
               merchant: (hit?.name.trim().isNotEmpty ?? false)
@@ -619,9 +625,11 @@ class ExpenseParser {
         // already carry the real name/address, so the web lookup must not
         // override them. Only when nothing local matched do we ask the
         // online sources, and only a confident nearby hit is accepted.
-        final savedHere = await PlaceStore.forShop(base.shop.trim());
+        final savedHere = placeAllowed
+            ? await PlaceStore.forShop(base.shop.trim())
+            : const <SavedPlace>[];
         final locallyMatched = hit != null || savedHere.isNotEmpty;
-        final wantsPlace = tpl.usePlace &&
+        final wantsPlace = placeAllowed && tpl.usePlace &&
             (tpl.placeRules.isNotEmpty ||
                 tpl.placeQuery.trim().isNotEmpty ||
                 tpl.generic);
@@ -712,7 +720,7 @@ class ExpenseParser {
       }
     }
 
-    if (tpl != null && !tpl.usePlace) base = _withoutPlace(base);
+    if (tpl != null && !placeAllowed) base = _withoutPlace(base);
 
     // A template that pins a category wins over the knowledge base.
     if (base.category.isNotEmpty && base.category != '其他') {
@@ -725,7 +733,7 @@ class ExpenseParser {
     final mc = quick
         ? MerchantCategory.empty
         : await MerchantClassifier.classifyFull(base.merchant, hint);
-    if (tpl != null && !tpl.usePlace) base = _withoutPlace(base);
+    if (tpl != null && !placeAllowed) base = _withoutPlace(base);
     return ParsedExpense(
       amount: base.amount,
       merchant: base.merchant,
@@ -788,9 +796,21 @@ class ExpenseParser {
     }
     if (merchant.isEmpty) merchant = _extractMerchant(title, text);
 
+    ShopEntry? shopHit;
+    for (final sh in t.shops) {
+      if (sh.hits(combined) &&
+          (shopHit == null || sh.match.length > shopHit.match.length)) {
+        shopHit = sh;
+      }
+    }
+    final keepPlace = t.usePlace && (shopHit?.usePlace ?? true);
+
     String shop = '';
     if (t.shopRules.isNotEmpty) {
       shop = ShopRuleEngine.resolve(t.shopRules, combined);
+    }
+    if (shopHit != null && shopHit.name.trim().isNotEmpty) {
+      shop = shopHit.name.trim();
     }
     // A hand-written / generated regex is the most explicit instruction, so it
     // wins over the positional layout; the layout fills in when it yields
@@ -825,17 +845,20 @@ class ExpenseParser {
     // A rename only applies when the template really pins a place, otherwise
     // the hint must stay searchable.
     final alias = t.placeName.trim();
+    final listPlace = shopHit?.address.trim() ?? '';
     final pinned = fixedPlace.isNotEmpty || t.placeLat != null;
     final tappedPlace = st?.address.trim() ?? '';
-    final resolvedAddress = !t.usePlace
+    final resolvedAddress = !keepPlace
         ? ''
         : (alias.isNotEmpty && pinned)
             ? alias
             : (fixedPlace.isNotEmpty
                 ? fixedPlace
-                : (tappedPlace.isNotEmpty
-                    ? tappedPlace
-                    : (placeHint.isNotEmpty ? placeHint : fixedQuery)));
+                : (listPlace.isNotEmpty
+                    ? listPlace
+                    : (tappedPlace.isNotEmpty
+                        ? tappedPlace
+                        : (placeHint.isNotEmpty ? placeHint : fixedQuery))));
 
     return ParsedExpense(
       amount: amount,
@@ -846,9 +869,9 @@ class ExpenseParser {
       currency: currency,
       shop: shop,
       address: resolvedAddress,
-      lat: t.usePlace ? t.placeLat : null,
-      lng: t.usePlace ? t.placeLng : null,
-      placeAllowed: t.usePlace,
+      lat: keepPlace ? (t.placeLat ?? shopHit?.lat) : null,
+      lng: keepPlace ? (t.placeLng ?? shopHit?.lng) : null,
+      placeAllowed: keepPlace,
     );
   }
 

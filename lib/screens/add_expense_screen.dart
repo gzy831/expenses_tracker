@@ -118,7 +118,9 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     _paymentMethod = (e?.paymentMethod ?? '').trim();
     _locationLat = e?.locationLat;
     _locationLng = e?.locationLng;
-    _placeEnabled = true;
+    // The row remembers whether it kept an address; the switch shows that
+    // state instead of turning itself back on for a record that never had one.
+    _placeEnabled = e?.placeEnabled ?? true;
     _participants = List.of(e?.participants ?? const []);
     _payerParticipates = e?.payerParticipates ?? true;
     _splits = (e?.splits ?? const []).map((g) => g.copy()).toList();
@@ -788,6 +790,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
       e.kind = _kind;
       e.counterparty = _counterpartyCtrl.text.trim();
       e.paymentMethod = _paymentMethod;
+      e.placeEnabled = _placeEnabled;
       e.location = _showPlaceSections && _placeEnabled ? _locationText : '';
       e.locationLat = _showPlaceSections && _placeEnabled ? _locationLat : null;
       e.locationLng = _showPlaceSections && _placeEnabled ? _locationLng : null;
@@ -816,6 +819,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
         kind: _kind,
         counterparty: _counterpartyCtrl.text.trim(),
         paymentMethod: _paymentMethod,
+        placeEnabled: _placeEnabled,
         location: _showPlaceSections && _placeEnabled ? _locationText : '',
         locationLat: _showPlaceSections && _placeEnabled ? _locationLat : null,
         locationLng: _showPlaceSections && _placeEnabled ? _locationLng : null,

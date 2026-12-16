@@ -78,6 +78,7 @@ class CaptureImporter {
       locationLng: lng,
       currencyAmount: currencyAmount,
       fxRate: fxRate,
+      placeEnabled: parsed.placeAllowed,
     );
     final stored = await ExpenseRepository.instance.add(expense);
     return stored;

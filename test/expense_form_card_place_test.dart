@@ -66,4 +66,22 @@ void main() {
     // The switch stays reachable so the address can be turned back on.
     expect(find.text('这条记录不存地址'), findsOneWidget);
   });
+
+  testWidgets('a record saved without an address opens with the switch off',
+      (tester) async {
+    // Regression: the form used to set the switch to on in initState, so a
+    // record whose address was turned off came back with the switch on and the
+    // choice looked like it had never been saved.
+    final e = _cardByOther()
+      ..location = ''
+      ..placeEnabled = false;
+    await _pump(tester, e);
+
+    final tile = tester.widget<SwitchListTile>(find.byWidgetPredicate(
+      (w) => w is SwitchListTile && w.title is Text && (w.title as Text).data == '记录地址',
+    ));
+    expect(tile.value, isFalse);
+    expect(find.text('地点 / 地址'), findsNothing);
+    expect(find.text('这条记录不存地址'), findsOneWidget);
+  });
 }
