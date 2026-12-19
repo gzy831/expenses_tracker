@@ -58,11 +58,11 @@ class NotificationTriage {
       }
     } else {
       final keywords = await SettingsStore.getIgnoreKeywords();
-      final combined = '$title $text'.toLowerCase();
+      final combined = '$title $text';
       for (final k in keywords) {
         final word = k.trim();
         if (word.isEmpty) continue;
-        if (combined.contains(word.toLowerCase())) {
+        if (ParseTemplateStore.keywordHit(combined, word)) {
           return TriageResult(TriageKind.ignored, reason: '通用过滤词「$word」');
         }
       }

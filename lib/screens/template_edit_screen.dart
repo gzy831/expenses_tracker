@@ -221,20 +221,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
 
   /// Every place each keyword appears in [text], so the word chips can show
   /// which part of the notification a phrase already covers.
-  List<TextSpanRange> _keywordRanges(String text, List<String> words) {
-    final out = <TextSpanRange>[];
-    final lower = text.toLowerCase();
-    for (final w in words) {
-      final k = w.trim().toLowerCase();
-      if (k.isEmpty) continue;
-      var i = lower.indexOf(k);
-      while (i >= 0) {
-        out.add(TextSpanRange(i, i + k.length));
-        i = lower.indexOf(k, i + k.length);
-      }
-    }
-    return out;
-  }
+  List<TextSpanRange> _keywordRanges(String text, List<String> words) =>
+      ParseTemplateStore.keywordRanges(text, words);
 
   /// The phrase built from the tapped words, in the order they appear.
   String _phraseFrom(String text, Set<int> sel) {

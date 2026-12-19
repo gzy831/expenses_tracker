@@ -94,21 +94,8 @@ class _FilterWordPickerState extends State<_FilterWordPicker> {
     setState(() {});
   }
 
-  /// Spans where an existing keyword already occurs in [text].
-  List<TextSpanRange> _ranges(String text) {
-    final out = <TextSpanRange>[];
-    final lower = text.toLowerCase();
-    for (final w in _words) {
-      final k = w.trim().toLowerCase();
-      if (k.isEmpty) continue;
-      var i = lower.indexOf(k);
-      while (i >= 0) {
-        out.add(TextSpanRange(i, i + k.length));
-        i = lower.indexOf(k, i + k.length);
-      }
-    }
-    return out;
-  }
+  List<TextSpanRange> _ranges(String text) =>
+      ParseTemplateStore.keywordRanges(text, _words);
 
   /// The phrase covered by the tapped words: first tap to last tap, with the
   /// edge punctuation trimmed and inner whitespace squeezed.

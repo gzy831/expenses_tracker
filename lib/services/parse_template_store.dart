@@ -460,11 +460,8 @@ class ParseTemplate {
   /// The keyword that made this notification ignored, for telling the user
   /// exactly which rule ate it. Null when no keyword hits.
   String? ignoreHitWord(String title, String text) {
-    bool hit(String s, String keyword) {
-      final k = keyword.trim();
-      if (k.isEmpty) return false;
-      return RegExp(RegExp.escape(k), caseSensitive: false).hasMatch(s);
-    }
+    bool hit(String s, String keyword) =>
+        ParseTemplateStore.keywordHit(s, keyword);
 
     for (final k in ignoreTitleKeywords) {
       if (hit(title, k)) return k;
@@ -476,11 +473,8 @@ class ParseTemplate {
   }
 
   bool hitsIgnoreKeyword(String title, String text) {
-    bool hit(String s, String keyword) {
-      final k = keyword.trim();
-      if (k.isEmpty) return false;
-      return RegExp(RegExp.escape(k), caseSensitive: false).hasMatch(s);
-    }
+    bool hit(String s, String keyword) =>
+        ParseTemplateStore.keywordHit(s, keyword);
 
     for (final k in ignoreBodyKeywords) {
       if (hit('$title $text', k)) return true;
@@ -677,6 +671,64 @@ class ParseTemplate {
 
 /// Persists [ParseTemplate]s in SharedPreferences as a JSON list.
 class ParseTemplateStore {
+  /// Text normalised for keyword matching: lower case and one space between
+  /// words. Notification bodies wrap lines and mix casing, so a filter word
+  /// must not care about either — 「Find out more」 has to hit "Find Out\nMore".
+  static String normalizeForMatch(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// Case- and whitespace-insensitive "does [text] contain this phrase".
+  static bool keywordHit(String text, String keyword) {
+    final k = normalizeForMatch(keyword);
+    if (k.isEmpty) return false;
+    return normalizeForMatch(text).contains(k);
+  }
+
+  /// Where each keyword lands in [text], in raw offsets, so the pickers can
+  /// highlight a hit even though the match ignores case and line breaks.
+  static List<TextSpanRange> keywordRanges(
+      String text, Iterable<String> words) {
+    final norm = StringBuffer();
+    final map = <int>[]; // normalized index -> raw index
+    var lastWasSpace = true;
+    for (var i = 0; i < text.length; i++) {
+      final ch = text[i];
+      final isSpace = RegExp(r'\s').hasMatch(ch);
+      if (isSpace) {
+        if (lastWasSpace) continue;
+        norm.write(' ');
+        lastWasSpace = true;
+      } else {
+        norm.write(ch.toLowerCase());
+        lastWasSpace = false;
+      }
+      map.add(i);
+    }
+    var hay = norm.toString();
+    while (hay.endsWith(' ') && map.isNotEmpty) {
+      hay = hay.substring(0, hay.length - 1);
+      map.removeLast();
+    }
+    final out = <TextSpanRange>[];
+    for (final raw in words) {
+      final k = normalizeForMatch(raw);
+      if (k.isEmpty) continue;
+      var i = hay.indexOf(k);
+      while (i >= 0) {
+        final last = i + k.length - 1;
+        // A phrase that ends on a collapsed space stops at the word before it.
+        var j = last;
+        while (j >= i && hay[j] == ' ') {
+          j--;
+        }
+        if (j >= i) out.add(TextSpanRange(map[i], map[j] + 1));
+        i = hay.indexOf(k, i + k.length);
+      }
+    }
+    return out;
+  }
+
+
   ParseTemplateStore._();
 
   static const _key = 'parse_templates';

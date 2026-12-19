@@ -148,9 +148,7 @@ class NotificationListenerBridge {
         //    unless a template explicitly says otherwise.
         if (decision == null) {
           final keywords = await SettingsStore.getIgnoreKeywords();
-          final lower = combined.toLowerCase();
-          if (keywords.any(
-              (k) => k.trim().isNotEmpty && lower.contains(k.toLowerCase()))) {
+          if (keywords.any((k) => ParseTemplateStore.keywordHit(combined, k))) {
             return;
           }
         }
