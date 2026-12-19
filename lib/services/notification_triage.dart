@@ -24,7 +24,27 @@ class TriageResult {
   /// Amount found, only for [TriageKind.recordable].
   final double? amount;
 
-  const TriageResult(this.kind, {this.reason = '', this.amount});
+  /// What the template already pinned for this notification, so the scan card
+  /// can show it before the record exists. Empty when nothing was resolved.
+  final String shop;
+  final String payment;
+  final String category;
+
+  const TriageResult(
+    this.kind, {
+    this.reason = '',
+    this.amount,
+    this.shop = '',
+    this.payment = '',
+    this.category = '',
+  });
+
+  /// The resolved fields as one line, empty when none of them is known.
+  String get preview => [
+        if (shop.trim().isNotEmpty) shop.trim(),
+        if (payment.trim().isNotEmpty) '付款 ${payment.trim()}',
+        if (category.trim().isNotEmpty) category.trim(),
+      ].join(' · ');
 }
 
 /// Decides whether a notification is worth showing on 扫描当前通知.
@@ -86,6 +106,15 @@ class NotificationTriage {
       return TriageResult(TriageKind.unparsable,
           reason: '没有模板能解析这条通知，也找不到金额');
     }
-    return TriageResult(TriageKind.recordable, amount: parsed.amount);
+    // The scan screen runs the same parse the importer will, only with the
+    // expensive lookups off (network place search, merchant classification),
+    // so the template's shop / card / category are already known here.
+    return TriageResult(
+      TriageKind.recordable,
+      amount: parsed.amount,
+      shop: parsed.shop,
+      payment: parsed.paymentMethod,
+      category: parsed.category == '其他' ? '' : parsed.category,
+    );
   }
 }

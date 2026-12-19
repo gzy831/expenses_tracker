@@ -452,6 +452,8 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
     final note = kind == TriageKind.recordable && m.triage.amount != null
         ? '认出金额 RM ${m.triage.amount!.toStringAsFixed(2)}'
         : reason;
+    // What the template already pinned, so "认出金额" is not the whole story.
+    final preview = kind == TriageKind.recordable ? m.triage.preview : '';
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
@@ -499,6 +501,21 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
                   const SizedBox(width: 4),
                   Expanded(
                     child: Text(note,
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.grey)),
+                  ),
+                ],
+              ),
+            ],
+            if (preview.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.label_outline, size: 14, color: Colors.grey),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text('模板认出：$preview',
                         style: const TextStyle(
                             fontSize: 11, color: Colors.grey)),
                   ),
