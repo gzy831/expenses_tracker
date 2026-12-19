@@ -192,6 +192,8 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
   Future<void> _addFilterWord(_ScanItem item) async {
     final existing = await AppFilterStore.keywordsFor(item.pkg);
     if (!mounted) return;
+    // The picker hands back the whole list, so a chip deleted in the dialog is
+    // really removed instead of being merged back in.
     final words = await showFilterWordPicker(
       context,
       appLabel: _label(item.pkg),
@@ -199,18 +201,28 @@ class _ScanNotificationsScreenState extends State<ScanNotificationsScreen> {
       text: item.text,
       existing: existing,
     );
-    if (words == null || words.isEmpty) return;
+    if (words == null) return;
     await AppFilterStore.setKeywords(
       item.pkg,
-      [...existing, ...words],
+      words,
       label: _label(item.pkg),
     );
     if (!mounted) return;
     await _reclassify(item);
     if (!mounted) return;
+    final before = existing.map((e) => e.toLowerCase()).toSet();
+    final added = words.where((w) => !before.contains(w.toLowerCase())).toList();
+    final removed = existing
+        .where((w) => !words.any((e) => e.toLowerCase() == w.toLowerCase()))
+        .toList();
+    final parts = <String>[
+      if (added.isNotEmpty) '加 ${added.length} 个：${added.join('、')}',
+      if (removed.isNotEmpty) '删 ${removed.length} 个：${removed.join('、')}',
+    ];
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('已给「${_label(item.pkg)}」加 ${words.length} 个过滤词：'
-            '${words.join('、')}')));
+        content: Text(parts.isEmpty
+            ? '「${_label(item.pkg)}」的过滤词没有变化'
+            : '已给「${_label(item.pkg)}」${parts.join('；')}')));
   }
 
   void _toggleApp(String pkg) {
