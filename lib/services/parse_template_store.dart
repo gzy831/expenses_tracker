@@ -361,6 +361,14 @@ class ParseTemplate {
   /// a payment notification without a branch does not invent one.
   final bool usePlace;
 
+  /// What the records from this template are: 支出 / 收入 / 还款. Ignore rules
+  /// carry 支出 and never use it.
+  final String recordKind;
+
+  /// For a 还款 template: who the money went back to. A repayment with nobody
+  /// named cannot clear any debt, so the template records the name once here.
+  final String counterparty;
+
   final double? placeLat;
   final double? placeLng;
 
@@ -399,6 +407,8 @@ class ParseTemplate {
     this.currencyFrom = 'marker',
     this.variants = const [],
     this.usePlace = true,
+    this.recordKind = RecordKind.expense,
+    this.counterparty = '',
     this.placeLat,
     this.placeLng,
   });
@@ -525,6 +535,8 @@ class ParseTemplate {
     String? currencyFrom,
     List<StructureVariant>? variants,
     bool? usePlace,
+    String? recordKind,
+    String? counterparty,
     double? placeLat,
     double? placeLng,
   }) =>
@@ -565,6 +577,8 @@ class ParseTemplate {
         currencyFrom: currencyFrom ?? this.currencyFrom,
         variants: variants ?? this.variants,
         usePlace: usePlace ?? this.usePlace,
+        recordKind: recordKind ?? this.recordKind,
+        counterparty: counterparty ?? this.counterparty,
         placeLat: placeLat ?? this.placeLat,
         placeLng: placeLng ?? this.placeLng,
       );
@@ -604,6 +618,8 @@ class ParseTemplate {
         'currencyFrom': currencyFrom,
         'variants': variants.map((e) => e.toJson()).toList(),
         'usePlace': usePlace,
+        'recordKind': recordKind,
+        'counterparty': counterparty,
         'placeLat': placeLat,
         'placeLng': placeLng,
       };
@@ -664,6 +680,8 @@ class ParseTemplate {
             .map((e) => StructureVariant.fromJson(e.cast<String, dynamic>()))
             .toList(),
         usePlace: j['usePlace'] != false,
+        recordKind: RecordKind.safe((j['recordKind'] ?? '').toString()),
+        counterparty: (j['counterparty'] ?? '').toString(),
         placeLat: (j['placeLat'] as num?)?.toDouble(),
         placeLng: (j['placeLng'] as num?)?.toDouble(),
       );
@@ -897,6 +915,8 @@ class ParseTemplateStore {
       currencyFrom: t.currencyFrom,
       variants: variants,
       usePlace: t.usePlace,
+      recordKind: t.recordKind,
+      counterparty: t.counterparty,
       placeLat: t.placeLat,
       placeLng: t.placeLng,
     );

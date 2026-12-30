@@ -1,3 +1,4 @@
+import '../models/expense.dart';
 import 'expense_parser.dart';
 import 'parse_template_store.dart';
 import 'settings_store.dart';
@@ -30,6 +31,9 @@ class TriageResult {
   final String payment;
   final String category;
 
+  /// What the matching template makes of it: 支出 / 收入 / 还款.
+  final String recordKind;
+
   const TriageResult(
     this.kind, {
     this.reason = '',
@@ -37,10 +41,12 @@ class TriageResult {
     this.shop = '',
     this.payment = '',
     this.category = '',
+    this.recordKind = RecordKind.expense,
   });
 
   /// The resolved fields as one line, empty when none of them is known.
   String get preview => [
+        if (recordKind != RecordKind.expense) RecordKind.label(recordKind),
         if (shop.trim().isNotEmpty) shop.trim(),
         if (payment.trim().isNotEmpty) '付款 ${payment.trim()}',
         if (category.trim().isNotEmpty) category.trim(),
@@ -115,6 +121,7 @@ class NotificationTriage {
       shop: parsed.shop,
       payment: parsed.paymentMethod,
       category: parsed.category == '其他' ? '' : parsed.category,
+      recordKind: parsed.kind,
     );
   }
 }

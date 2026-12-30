@@ -57,9 +57,14 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController _shopFromCtrl;
   late final TextEditingController _placeFromCtrl;
   late final TextEditingController _paymentFromCtrl;
+  late final TextEditingController _counterpartyCtrl;
 
   String _pkg = '';
   bool _ignore = false;
+
+  /// What the recording template creates: 支出 / 收入 / 还款. Ignore rules do
+  /// not use it.
+  String _recKind = RecordKind.expense;
 
   /// This app's two templates. Only the one matching [_ignore] is edited; the
   /// other is carried through untouched so a save can never erase it.
@@ -139,10 +144,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     _shopFromCtrl = TextEditingController(text: e?.shopFrom ?? '');
     _placeFromCtrl = TextEditingController(text: e?.placeFrom ?? '');
     _paymentFromCtrl = TextEditingController(text: e?.paymentFrom ?? '');
+    _counterpartyCtrl = TextEditingController(text: e?.counterparty ?? '');
     _variants = _dedupeVariants(e?.variants ?? const <StructureVariant>[]);
     _variantLabelCtrl = TextEditingController();
     _pkg = e?.package ?? widget.initialPackage ?? '';
     _ignore = e?.ignore ?? widget.initialIgnore;
+    _recKind = e != null && !e.ignore ? e.recordKind : RecordKind.expense;
     _usePlace = e?.usePlace ?? true;
     _shops = _dedupeShops(e?.shops ?? const <ShopEntry>[]);
     _accounts = _dedupeAccounts(e?.paymentRules ?? const <PaymentRule>[]);
@@ -175,6 +182,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       _shopFromCtrl,
       _placeFromCtrl,
       _paymentFromCtrl,
+      _counterpartyCtrl,
       _variantLabelCtrl,
     ]) {
       c.dispose();
@@ -193,12 +201,14 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final t = ignore ? _ignTpl : _recTpl;
     _ignoreBodyCtrl.text = (t?.ignoreBodyKeywords ?? const []).join(', ');
     _ignoreTitleCtrl.text = (t?.ignoreTitleKeywords ?? const []).join(', ');
+    _recKind = t != null && !t.ignore ? t.recordKind : RecordKind.expense;
     _usePlace = t?.usePlace ?? true;
     _shops = _dedupeShops(t?.shops ?? const <ShopEntry>[]);
     _accounts = _dedupeAccounts(t?.paymentRules ?? const <PaymentRule>[]);
     _shopFromCtrl.text = t?.shopFrom ?? '';
     _placeFromCtrl.text = t?.placeFrom ?? '';
     _paymentFromCtrl.text = t?.paymentFrom ?? '';
+    _counterpartyCtrl.text = t?.counterparty ?? '';
     _amountFrom = t?.amountFrom ?? 'firstNumber';
     _currencyFrom = t?.currencyFrom ?? 'marker';
     _spans.clear();
@@ -1051,7 +1061,12 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final base = _currentTpl;
     Navigator.of(context).pop(
       ParseTemplate(
-        id: base?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+        // A rule borrowed from another app (or a generic one) is only the
+        // starting point: keeping its id would rewrite that shared rule instead
+        // of teaching this app its own.
+        id: base != null && base.package == _pkg
+            ? base.id
+            : DateTime.now().microsecondsSinceEpoch.toString(),
         label: _pkg,
         package: _pkg,
         sampleText: _sampleCtrl.text,
@@ -1064,6 +1079,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
         // and the record stores both the original amount and the RM value.
         currency: '',
         ignore: _ignore,
+        recordKind: _ignore ? RecordKind.expense : _recKind,
+        counterparty: _ignore || _recKind != RecordKind.transfer
+            ? ''
+            : _counterpartyCtrl.text.trim(),
         generic: !_ignore,
         shops: _ignore ? const [] : _dedupeShops(_shops),
         paymentRules: _ignore ? const [] : _dedupeAccounts(_accounts),
@@ -1087,7 +1106,10 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     final apps = widget.apps ?? const <Map<String, String>>[];
     final tokens = _tokens;
     return Scaffold(
-      appBar: AppBar(title: Text(_ignore ? '忽略模板' : '记账模板')),
+      appBar: AppBar(
+          title: Text(_ignore
+              ? '忽略模板'
+              : '${RecordKind.label(_recKind)}模板')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -1111,17 +1133,32 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             onChanged: (v) => setState(() => _pkg = v ?? ''),
           ),
           const SizedBox(height: 12),
-          SegmentedButton<bool>(
+          SegmentedButton<String>(
+            showSelectedIcon: false,
+            style: const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              padding:
+                  WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
+            ),
             segments: const [
-              ButtonSegment<bool>(
-                  value: false,
-                  icon: Icon(Icons.playlist_add_check),
-                  label: Text('记账')),
-              ButtonSegment<bool>(
-                  value: true, icon: Icon(Icons.block), label: Text('忽略')),
+              ButtonSegment<String>(
+                  value: RecordKind.expense, label: Text('支出')),
+              ButtonSegment<String>(
+                  value: RecordKind.income, label: Text('收入')),
+              ButtonSegment<String>(
+                  value: RecordKind.transfer, label: Text('还款')),
+              ButtonSegment<String>(value: 'ignore', label: Text('忽略')),
             ],
-            selected: {_ignore},
-            onSelectionChanged: (v) => _switchKind(v.first),
+            selected: {_ignore ? 'ignore' : _recKind},
+            onSelectionChanged: (v) {
+              final picked = v.first;
+              if (picked == 'ignore') {
+                _switchKind(true);
+                return;
+              }
+              _switchKind(false);
+              setState(() => _recKind = picked);
+            },
           ),
           const SizedBox(height: 16),
           TextField(
@@ -1600,6 +1637,19 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
               const SizedBox(height: 8),
               _specField('付款方式从哪取', _paymentFromCtrl,
                   hint: '留空 = 不取（用付款账户匹配）；点卡名后自动填 between:into|.'),
+              if (!_ignore && _recKind == RecordKind.transfer) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _counterpartyCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '还给谁',
+                    hintText: '例如 颜小B；还款要靠这个名字去冲抵欠款',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
             ],
             const SizedBox(height: 10),
             Container(

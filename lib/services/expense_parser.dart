@@ -26,6 +26,13 @@ class ParsedExpense {
   /// shop up and inventing one.
   final bool placeAllowed;
 
+  /// What kind of record this notification makes: a payment, money coming in,
+  /// or a repayment. The template decides; everything defaults to 支出.
+  final String kind;
+
+  /// For a 还款 template: who the money went back to.
+  final String counterparty;
+
   const ParsedExpense({
     this.amount,
     required this.merchant,
@@ -38,6 +45,8 @@ class ParsedExpense {
     this.lat,
     this.lng,
     this.placeAllowed = true,
+    this.kind = RecordKind.expense,
+    this.counterparty = '',
   });
 }
 
@@ -586,6 +595,8 @@ class ExpenseParser {
                   : st.address,
               lat: hit?.lat ?? st.lat,
               lng: hit?.lng ?? st.lng,
+              kind: tpl.recordKind,
+              counterparty: tpl.counterparty,
             );
           }
         }
@@ -616,6 +627,8 @@ class ExpenseParser {
             address: base.address,
             lat: base.lat,
             lng: base.lng,
+            kind: base.kind,
+            counterparty: base.counterparty,
           );
         }
 
@@ -671,6 +684,8 @@ class ExpenseParser {
                         : base.address,
                     lat: best.lat,
                     lng: best.lng,
+                    kind: base.kind,
+                    counterparty: base.counterparty,
                   );
                 }
               }
@@ -696,6 +711,8 @@ class ExpenseParser {
         address: base.address,
         lat: base.lat,
         lng: base.lng,
+        kind: base.kind,
+        counterparty: base.counterparty,
       );
     }
 
@@ -716,6 +733,8 @@ class ExpenseParser {
           address: base.address,
           lat: base.lat,
           lng: base.lng,
+          kind: base.kind,
+          counterparty: base.counterparty,
         );
       }
     }
@@ -746,6 +765,8 @@ class ExpenseParser {
       lat: base.lat,
       lng: base.lng,
       placeAllowed: base.placeAllowed,
+      kind: base.kind,
+      counterparty: base.counterparty,
     );
   }
 
@@ -761,6 +782,8 @@ class ExpenseParser {
         shop: p.shop,
         address: '',
         placeAllowed: false,
+        kind: p.kind,
+        counterparty: p.counterparty,
       );
 
   /// Applies a user template. Empty fields fall back to the generic parser.
@@ -872,6 +895,8 @@ class ExpenseParser {
       lat: keepPlace ? (t.placeLat ?? shopHit?.lat) : null,
       lng: keepPlace ? (t.placeLng ?? shopHit?.lng) : null,
       placeAllowed: keepPlace,
+      kind: t.recordKind,
+      counterparty: t.counterparty,
     );
   }
 

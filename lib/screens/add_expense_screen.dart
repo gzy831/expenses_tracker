@@ -679,7 +679,13 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
     // One recording template per app: edit the existing one so a new merchant
     // is added to its list instead of wiping what was taught before.
     final pair = await ParseTemplateStore.pairFor(pkg);
-    final existing = pair.$1;
+    // The rule that actually produced this record may be a generic template
+    // stored under another package; opening the editor with only the app's own
+    // recording template would show an empty form and hide how the values were
+    // taken. Resolve the effective rule first, then fall back.
+    final effective = await ParseTemplateStore.findForNotification(
+        pkg, sampleTitle, sample);
+    final existing = effective ?? pair.$1;
     final existingIgnore = pair.$2;
     final tpl = await Navigator.of(context).push<ParseTemplate>(
       MaterialPageRoute(
@@ -1235,7 +1241,7 @@ class _AddExpenseScreenState extends State<AddExpenseScreen> {
                 child: TextButton.icon(
                   onPressed: _createTemplateFromNote,
                   icon: const Icon(Icons.rule, size: 18),
-                  label: const Text('用这条通知新建解析模板'),
+                  label: const Text('建解析模板'),
                 ),
               ),
             const SizedBox(height: 24),

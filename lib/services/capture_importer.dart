@@ -60,12 +60,20 @@ class CaptureImporter {
       }
     }
 
+    // The template decides what this notification is: 支出, 收入 or 还款.
+    final kind = parsed.kind;
+    final isTransfer = kind == RecordKind.transfer;
     final expense = Expense(
       amount: amount,
+      kind: kind,
       merchant: parsed.merchant,
       shop: parsed.shop,
-      category: parsed.category,
-      subCategory: parsed.subCategory,
+      category:
+          isTransfer && parsed.category == '其他' ? '转账' : parsed.category,
+      subCategory: isTransfer && parsed.subCategory.isEmpty
+          ? '还款'
+          : parsed.subCategory,
+      counterparty: isTransfer ? parsed.counterparty : '',
       paymentMethod: parsed.paymentMethod,
       note: title.trim().isEmpty ? text : '${title.trim()} · $text',
       sourcePkg: pkg,

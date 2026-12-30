@@ -398,7 +398,11 @@ class _ExpenseTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(firstLine, maxLines: 1, overflow: TextOverflow.ellipsis),
-          if (expense.shop.isNotEmpty && expense.location.isEmpty)
+          // A record saved with 「记录地址」off is not waiting for a place —
+          // nagging about it would contradict the switch.
+          if (expense.placeEnabled &&
+              expense.shop.isNotEmpty &&
+              expense.location.isEmpty)
             Row(
               children: [
                 Icon(Icons.error_outline,
