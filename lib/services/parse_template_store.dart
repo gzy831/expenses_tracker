@@ -1007,15 +1007,47 @@ class ParseTemplateStore {
 
   /// Picks the recording template for a notification, keeping title and body
   /// separate so title-keyword ignore rules can be evaluated.
+  ///
+  /// Among the templates that could apply, the one that actually resolves this
+  /// notification wins over mere storage order: two rules for the same app (one
+  /// taught, one created earlier and never taught) used to be chosen by order,
+  /// so the same kind of notification opened with one rule one minute and the
+  /// other rule the next minute.
   static Future<ParseTemplate?> findForNotification(
       String pkg, String title, String text) async {
     final list = await candidatesFor(pkg, title, text);
+    ParseTemplate? best;
+    var bestScore = -1;
     for (final t in list) {
       if (t.ignore || t.hitsIgnoreKeyword(title, text)) continue;
-      return t;
+      final score = resolveScore(t, title, text);
+      if (score > bestScore) {
+        best = t;
+        bestScore = score;
+      }
     }
+    if (best != null) return best;
     if (title.isNotEmpty || text.isNotEmpty) return null;
     return findFor(pkg);
+  }
+
+  /// How much a template actually pulls out of this notification: shop, card
+  /// and branch count; the template taught from this very wording gets a small
+  /// edge so a tie does not flip between two equally good rules.
+  static int resolveScore(ParseTemplate t, String title, String text) {
+    var score = 0;
+    final layouts = [ExpenseParser.primaryVariant(t), ...t.variants];
+    final parsed = ExpenseParser.pickLayout(layouts, title, text).$2;
+    if (parsed != null) {
+      if (parsed.shop.trim().isNotEmpty) score += 40;
+      if (parsed.paymentMethod.trim().isNotEmpty) score += 30;
+      if (parsed.address.trim().isNotEmpty) score += 10;
+    }
+    if (t.sampleText.trim().isNotEmpty &&
+        normalizeForMatch(t.sampleText) == normalizeForMatch(text)) {
+      score += 5;
+    }
+    return score;
   }
 
   /// Picks the template used to extract fields (skips ignore rules).

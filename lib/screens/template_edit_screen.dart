@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/expense.dart';
 import '../services/expense_parser.dart';
@@ -1691,6 +1693,35 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     );
   }
 
+  /// Copies this app's stored templates plus what the page currently shows, so
+  /// a rule that misbehaves can be inspected exactly instead of guessed.
+  Future<void> _copyTemplateData() async {
+    final all = await ParseTemplateStore.getAll();
+    final mine =
+        all.where((t) => t.package.trim() == _pkg.trim()).toList();
+    final payload = {
+      'package': _pkg,
+      'page': {
+        'sample': _sampleCtrl.text,
+        'title': _titleCtrl.text.trim(),
+        'shopFrom': _shopFromCtrl.text.trim(),
+        'placeFrom': _placeFromCtrl.text.trim(),
+        'paymentFrom': _paymentFromCtrl.text.trim(),
+        'amountFrom': _amountFrom,
+        'currencyFrom': _currencyFrom,
+        'pickedLayout': _previewLayoutLabel(),
+        'variants': _variants.length,
+      },
+      'stored': mine.map((t) => t.toJson()).toList(),
+    };
+    await Clipboard.setData(
+        ClipboardData(text: const JsonEncoder.withIndent(' ').convert(payload)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('模板数据已复制，粘贴给豆包即可定位')),
+    );
+  }
+
   Widget _specField(String label, TextEditingController ctrl, {String hint = ''}) {
     return TextField(
       controller: ctrl,
@@ -2022,6 +2053,13 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                 onPressed: () => _startVariant(),
                 child: const Text('＋ 再加一种结构', style: TextStyle(fontSize: 11)),
               ),
+            // A support aid: the rules of a template are hard to describe in
+            // words, so the page can copy its exact state for a bug report.
+            IconButton(
+              tooltip: '复制模板数据',
+              icon: const Icon(Icons.copy_all_outlined, size: 18),
+              onPressed: _copyTemplateData,
+            ),
           ],
         ),
         if (!drafting) ...[

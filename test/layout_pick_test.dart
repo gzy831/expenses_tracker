@@ -95,4 +95,35 @@ void main() {
       expect(p.placeAllowed, isTrue);
     }
   });
+
+  // 真机报的现象：同一个 App 有一份「没教过」的主结构（店名/付款为空、地点取「-」后面），
+  // 另外还有教过的结构。第二条通知（RM 3.10）打开时，主结构不该压住能解析的结构。
+  test('没教过的主结构不该压住能解析的结构', () {
+    const texts = [
+      'RM 1.30 was deducted via RFID for toll payment on 27-Dec-2026 20:55',
+      'RM 3.10 was deducted via RFID for toll payment on 27-Dec-2026 20:34',
+    ];
+    final virgin = StructureVariant(
+      id: 'primary',
+      label: '主结构',
+      sampleText: texts[1],
+      shopFrom: '',
+      placeFrom: 'dash',
+      paymentFrom: '',
+    );
+    final taught = StructureVariant(
+      id: 'v5',
+      label: '结构 5',
+      sampleText: texts[0],
+      shopFrom: 'between:for|payment',
+      placeFrom: '',
+      paymentFrom: 'between:via|for',
+    );
+    for (final t in texts) {
+      final (idx, st) = ExpenseParser.pickLayout([virgin, taught], '', t);
+      expect(idx, 1, reason: t);
+      expect(st!.shop, 'toll');
+      expect(st.paymentMethod, 'RFID');
+    }
+  });
 }

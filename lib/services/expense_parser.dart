@@ -188,7 +188,16 @@ class ExpenseParser {
       if (st == null || st.amount == null) continue;
       var score = layoutScore(v, hay, st);
       final taught = _normText(v.sampleText);
-      if (taught.isNotEmpty && (taught == keyBody || taught == keyFull)) {
+      // The primary structure carries the text it was just edited on, so an
+      // unqualified bonus here would make it unbeatable even when it resolves
+      // nothing — the editor then showed empty rules although another stored
+      // structure of the same app reads this notification fine.
+      final resolves = st.shop.trim().isNotEmpty ||
+          st.paymentMethod.trim().isNotEmpty ||
+          st.address.trim().isNotEmpty;
+      if (resolves &&
+          taught.isNotEmpty &&
+          (taught == keyBody || taught == keyFull)) {
         score += 100;
       }
       if (score > bestScore) {
