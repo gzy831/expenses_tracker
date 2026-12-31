@@ -119,7 +119,18 @@ class ExpenseParser {
   /// words actually appear in the text beats one that only happens to find a
   /// number.
   static int layoutScore(StructureVariant v, String hay, ParsedExpense? st) {
+    // What a layout actually pulls out of *this* notification comes first.
+    // Anchor words only break ties: two notifications of the same app share
+    // most of their words, so a layout taught for a different wording can have
+    // all of its anchors present here while resolving nothing — and it used to
+    // win on anchor count alone, leaving the editor with empty rules and the
+    // card with only an amount.
     var score = 0;
+    if (st != null) {
+      if (st.shop.trim().isNotEmpty) score += 40;
+      if (st.paymentMethod.trim().isNotEmpty) score += 30;
+      if (st.address.trim().isNotEmpty) score += 10;
+    }
     for (final spec in [v.shopFrom, v.placeFrom, v.paymentFrom]) {
       for (final w in anchorWords(spec)) {
         if (RegExp(RegExp.escape(w), caseSensitive: false).hasMatch(hay)) {
@@ -127,8 +138,6 @@ class ExpenseParser {
         }
       }
     }
-    if (st != null && st.shop.isNotEmpty) score += 1;
-    if (st != null && st.address.isNotEmpty) score += 1;
     return score;
   }
 
@@ -318,7 +327,11 @@ class ExpenseParser {
       final i = marker.hasMatch(endWord)
           ? lower.indexOf(endWord, from)
           : indexOfWord(lower, endWord, from);
-      if (i >= 0) to = i;
+      // A named end word that is missing here means this layout does not fit
+      // this notification: keeping the rest of the sentence would turn "toll"
+      // into "toll payment on 27-Dec-2026 20:34" and hide the miss.
+      if (i < 0) return null;
+      to = i;
     } else {
       // No end marker: stop at the first punctuation so the tail sentence
       // ("View more details now!") does not get swallowed.
@@ -406,8 +419,13 @@ class ExpenseParser {
     var segStart = 0;
     var segEnd = raw.length;
     String? betweenShop;
-    if (_isBetween(shopFrom)) {
+    final shopIsBetween = _isBetween(shopFrom);
+    if (shopIsBetween) {
       betweenShop = _betweenValue(raw, shopFrom, m.start);
+      // "between for|payment" with no "payment" after "for" means this text has
+      // no shop for this layout — falling back to the words after "for" would
+      // hand back the rest of the sentence as a shop name.
+      if (betweenShop == null) return null;
     }
     if (betweenShop != null) {
       segStart = 0;
@@ -417,7 +435,9 @@ class ExpenseParser {
       // there and stops where the branch or the card begins.
       final i = indexOfWord(lower, shopWord.toLowerCase());
       if (i >= 0) segStart = i + shopWord.length;
-      if (payStart >= 0) segEnd = payStart;
+      // Only an anchor that actually comes later can end the segment: the card
+      // word of a mismatched layout may sit earlier in this text.
+      if (payStart > segStart) segEnd = payStart;
     } else {
       // The shop sits before the amount; the currency marker ends it.
       segEnd = m.start;

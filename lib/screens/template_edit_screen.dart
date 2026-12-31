@@ -1670,6 +1670,17 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                     rows.isEmpty ? '解析不出金额，检查一下示例文本。' : rows.join('\n'),
                     style: const TextStyle(fontSize: 12, height: 1.5),
                   ),
+                  if (rows.isNotEmpty && p != null && p.shop.isEmpty &&
+                      p.paymentMethod.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 4),
+                      child: Text(
+                        '这套结构对不上这条通知：店名和付款方式都取不到。'
+                        '点原文里的词可以另教一套（结构清单会自动加上），'
+                        '或直接在下面补店名 / 付款账户。',
+                        style: TextStyle(fontSize: 11, color: Colors.orange),
+                      ),
+                    ),
                 ],
               ),
             ),
